@@ -1,5 +1,18 @@
 # Client KiwiSDR autonome sur ESP32-S3 (carte ES3C28P)
 
+> **v0.18.1-BETA, correctif 1 (17/12/2026)** : FT8 et carte SD (merci à PY6/F5SSB pour son retour détaillé). Le numéro de version ne change pas ; les fichiers modifiés portent la mention « CORRECTIF 1 » en tête.
+> - **FT8 : la carte redémarrait** quelques secondes après l'activation du décodeur (« Stack canary watchpoint triggered (ft8) » dans le moniteur série). Le calcul du FT8 avait besoin de plus de mémoire de travail que la place réservée à sa tâche. Il utilise maintenant la grande mémoire de la carte (PSRAM). Résultats du décodage identiques (31 enregistrements de test, 285 messages).
+> - **FT8 : onglet de l'écran de la carte** : l'onglet FT8 des Décodeurs ne réagissait pas, au doigt comme au bouton rotatif (seule la page web permettait de lancer le FT8). Corrigé.
+> - **FT8 : chien de garde** : une fois le premier problème réglé, le décodage (plusieurs secondes de calcul) empêchait la tâche de repos du processeur de tourner, et le chien de garde redémarrait la carte (« task_wdt … IDLE0 »). Le FT8 calcule maintenant à la priorité la plus basse, en partageant le temps libre : plus de redémarrage, et le son, le réseau et l'écran restent prioritaires.
+> - **Carte SD insérée après le démarrage** : bouton **Relire** (Réglages › Carte SD, sur l'écran et sur la page web), visible seulement quand la carte est absente. La carte doit être en **FAT32** (32 Go au plus conseillé : l'exFAT n'est pas lu).
+> - **Essayé sur la carte** (17/12/2026, 40 m, 7074 kHz) : 11 messages décodés en une période, sans aucun redémarrage.
+>
+>   ![FT8 sur la carte](images/ecrans/37_ft8_sur_la_carte.jpg)
+> - Limite connue : sur la carte, un décodage prend encore environ 30 secondes (le processeur est aussi occupé par le son et l'écran). Une période sur deux ou trois est donc décodée, et les messages s'affichent toutes les 30 à 45 secondes. Une amélioration est prévue.
+> - Moniteur série : `[KIWI] FT8 : pile restante … octets`.
+> - Fichiers modifiés : `firmware/kiwi_console/src/ft8/monitor.c`, `src/ft8/monitor.h`, `kiwi_console.ino`, `interface.cpp`, `page_web.h`, `plateforme.h` (et `outils/simulateur/sim_main.cpp` pour le simulateur). Pour ceux qui compilent : remplacer ces fichiers et recompiler, aucun autre réglage.
+> - Dépôt : le dossier `src` (FT8, AAC) doit être dans `firmware/kiwi_console/src`, à côté de `kiwi_console.ino`.
+>
 > **v0.18.1-BETA** : morse plus facile à accrocher.
 > - **Accroche CW** : en mode CW, un **appui court** sur le bouton rotatif cale la radio sur la station morse la plus forte à moins de 1 kHz (pic du waterfall affiné entre deux points, au 10 Hz ; il faut au moins 6 dB au-dessus du bruit). La bande du bas affiche « Accroché 7 030,55 kHz · +34 dB sur le bruit » et le décodeur recale sa note. Le pas se change alors en touchant « Pas ».
 > - **Toucher le waterfall en CW** accroche le trait le plus proche du doigt (à 12 pixels près), au lieu de régler pile sous le doigt.
@@ -545,6 +558,9 @@ Il affiche aussi les commandes que la carte enverrait au KiwiSDR, et ce que déc
 | Le réseau WiFi n'est pas trouvé | au bout de 20 s, la carte repasse en point d'accès **KiwiSDR-ES3C28P** pour qu'on la reconfigure |
 | Session coupée au bout d'un moment | beaucoup de KiwiSDR publics limitent la durée d'une session (souvent autour de 30 min) : reconnecte-toi |
 | Tactile décalé | Réglages › Étalonner l'écran |
+| « Pas de SD » | insérer la carte **éteinte**, ou toucher **Relire** (Réglages › Carte SD) ; la carte doit être en **FAT32** (32 Go au plus conseillé, l'exFAT n'est pas lu). Le bouton **Formater** la met en FAT32 mais efface tout |
+| La carte redémarre quand le FT8 décode | installer le correctif 1 de la v0.18.1 (voir en haut de ce document) |
+| Erreur de compilation `src/ft8/…` introuvable | le dossier `src` doit être dans `firmware/kiwi_console/src` (à côté de `kiwi_console.ino`) |
 
 Le moniteur série (115 200 bauds) affiche les étapes : `[KIWI] WebSocket SND ouvert`, adresse du portail, taille de la liste…
 

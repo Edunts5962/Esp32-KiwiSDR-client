@@ -1,3 +1,12 @@
+// CORRECTIF 1 (17/12/2026, v0.18.1-BETA) :
+//   - FT8 : pile de la tache "ft8" 24 Ko en PSRAM (secours 16 Ko en memoire interne) et
+//     pile restante affichee dans le moniteur serie ; la cause du plantage est corrigee
+//     dans src/ft8/monitor.c.
+//   - FT8 : tache "ft8" en priorite 0 (comme la tache de repos IDLE0) : le decodage, long de
+//     plusieurs secondes, declenchait le chien de garde ("task_wdt ... IDLE0") puis un redemarrage.
+//   - Carte SD : plat_sd_relire() (bouton "Relire"), sans effet si la carte est deja lue ;
+//     message d'erreur qui rappelle le FAT32.
+//
 // =====================================================================
 // kiwi_console.ino - client KiwiSDR autonome (version : KIWI_VERSION dans reglages.h)
 // Carte ES3C28P (ESP32-S3, ecran 2,8" ILI9341 tactile FT6336, SD,
@@ -1276,8 +1285,11 @@ static void tache_reseau(void *)
         if (!ft8_lance && f8::actif()) {
             ft8_lance = true;
             // pile en PSRAM : le decodage ne touche ni a la flash ni au WiFi
-            if (xTaskCreatePinnedToCoreWithCaps(tache_ft8, "ft8", 16384, NULL, 1, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
-                xTaskCreatePinnedToCore(tache_ft8, "ft8", 16384, NULL, 1, NULL, 0);
+            // correctif 1 : les tableaux de la FFT ne sont plus sur la pile (src/ft8/monitor.c) ; 24 Ko laissent une large marge
+            // correctif 1 : priorite 0 (celle de la tache de repos IDLE0) : le calcul de plusieurs secondes
+            // partage le coeur 0 avec elle, le chien de garde (5 s) n'est plus declenche ; son, reseau et ecran restent prioritaires
+            if (xTaskCreatePinnedToCoreWithCaps(tache_ft8, "ft8", 24576, NULL, 0, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+                xTaskCreatePinnedToCore(tache_ft8, "ft8", 16384, NULL, 0, NULL, 0);   // secours : memoire interne, 16 Ko suffisent
             LOG.println("[KIWI] FT8 : tache de decodage creee");
         }
         if (!wr_lance && (wr::actif() || wr::recherche_en_cours())) {
@@ -1341,8 +1353,15 @@ static void tache_reseau(void *)
 // FT8 : le decodage d'une periode (1 a 3 s de calcul) tourne a part, quand le coeur 0 n'a rien d'autre a faire
 static void tache_ft8(void *)
 {
+    UBaseType_t reste_min = 0;
     for (;;) {
         f8::tache_un_tour();
+        // diagnostic : pile jamais utilisee (octets), notee quand elle baisse
+        UBaseType_t reste = uxTaskGetStackHighWaterMark(NULL);
+        if (!reste_min || reste < reste_min) {
+            reste_min = reste;
+            LOG.printf("[KIWI] FT8 : pile restante %u octets (decodage %u ms)\n", (unsigned)reste, (unsigned)f8::duree_ms());
+        }
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -1481,14 +1500,25 @@ static void init_sd()
     if (!ok) { SD_MMC.end(); ok = SD_MMC.begin("/sdcard", true); }
     if (!ok) { SD_MMC.end(); ok = SD_MMC.begin("/sdcard", true, false, SDMMC_FREQ_DEFAULT); }
     if (!ok) {
-        snprintf(s_sd_etat, sizeof s_sd_etat, "absente ou illisible (format ?)");
-        LOG.println("[KIWI] Carte SD absente ou illisible : formate-la en FAT32 (ou bouton Formater)");
+        snprintf(s_sd_etat, sizeof s_sd_etat, "absente, mal insérée ou pas en FAT32");
+        LOG.println("[KIWI] Carte SD absente ou illisible : inserer la carte, en FAT32 (32 Go max conseille, l'exFAT n'est pas lu), puis Reglages > Carte SD > Relire");
         return;
     }
     s_sd_ok = true;
     if (!SD_MMC.exists("/kiwi")) SD_MMC.mkdir("/kiwi");
     sd_resume();
     LOG.printf("[KIWI] Carte SD : %s\n", s_sd_etat);
+}
+
+// correctif 1 : nouvelle lecture de la carte (carte inseree apres le demarrage).
+// Ne fait RIEN si la carte est deja lue : on ne demonte jamais une carte dont une autre tache peut se servir.
+bool plat_sd_relire()
+{
+    if (s_sd_ok) return true;
+    if (mot::enregistre()) return false;
+    SD_MMC.end();
+    init_sd();
+    return s_sd_ok;
 }
 
 bool plat_sd_formater()

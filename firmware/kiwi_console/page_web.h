@@ -1,3 +1,6 @@
+// CORRECTIF 1 (17/12/2026, v0.18.1-BETA) : onglet Reglages, bouton "Relire" de la carte SD
+//   (affiche seulement quand la carte est absente).
+//
 // page_web.h - page unique du portail web (HTML + CSS + JavaScript)
 // Dix onglets : Radio, Récepteurs, Stations, Quoi écouter, FM, Favoris, Décodeurs, Réglages, Système, Traduction.
 // Elle ne fait que lire l'etat de la carte et lui envoyer des ordres (/api/...).
@@ -187,7 +190,7 @@ table{width:100%;border-collapse:collapse}td{padding:6px;border-bottom:1px solid
   <label>Réserve audio <span id="tamv"></span> ms</label><input type="range" min="150" max="1500" step="50" id="tampon" onchange="cmd('reg tampon '+this.value)">
   <div class="row" style="margin-top:10px"><button id="adpcm" onclick="cmd('reg adpcm '+(S.adpcm?0:1))">Audio compressé</button><button id="ampli" onclick="cmd('reg ampli '+(S.ampli?0:1))">Ampli actif bas</button><button id="lim2" onclick="cmd('lim '+(S.lim?0:1))">Limiteur</button></div></div>
  <div class="c"><b>Écran de la carte</b><div class="row"><button id="suivre" onclick="cmd('suivre '+(S.suivre?0:1))">L'écran de la carte suit cette page</button></div><div class="m">Quand c'est actif, changer d'onglet ici change aussi l'écran de la carte (Radio, Récepteurs, FM, Favoris…).</div></div>
- <div class="c"><b>Carte SD</b><div class="row"><span id="sde" class="g"></span><button class="dg" id="sdf" onclick="if(confirm('Formater la carte SD en FAT32 ? Tout son contenu sera effacé.'))cmd('sdformat')">Formater</button></div></div>
+ <div class="c"><b>Carte SD</b><div class="row"><span id="sde" class="g"></span><button id="sdr" onclick="cmd('sdrelire')">Relire</button><button class="dg" id="sdf" onclick="if(confirm('Formater la carte SD en FAT32 ? Tout son contenu sera effacé.'))cmd('sdformat')">Formater</button></div></div>
 </section>
 <section id="t5">
  <div class="c"><table id="sys"></table><div class="row" style="margin-top:10px"><button class="dg" onclick="if(confirm('Redémarrer la carte ?'))post('/api/redemarrer',{})">Redémarrer la carte</button></div></div>
@@ -424,7 +427,7 @@ function regl(){fetch('/api/reglages').then(r=>r.json()).then(s=>{S=s;seg('sqs',
  seg('etiq',['Non','EiBi (en ondes)','Communauté','Propriétaire'],s.etiq,i=>cmd('reg etiq '+i));
  if(document.activeElement!=$('tampon'))$('tampon').value=s.tampon;$('tamv').textContent=s.tampon;
  $('adpcm').classList.toggle('on',!!s.adpcm);$('ampli').classList.toggle('on',!!s.ampli);$('lim2').classList.toggle('on',!!s.lim);$('suivre').classList.toggle('on',!!s.suivre);
- $('sde').textContent=(s.sd?'✓ ':'⚠ ')+s.sd_etat;$('sdf').style.display=s.sd?'none':'';
+ $('sde').textContent=(s.sd?'✓ ':'⚠ ')+s.sd_etat;$('sdf').style.display=s.sd?'none':'';$('sdr').style.display=s.sd?'none':'';
  const W2=['Hors ligne','Connexion…','Connecté','Point d\'accès'];
  $('sys').innerHTML=[['Version',s.version],['WiFi',W2[s.wifi]+' · '+s.reseau],['Adresse','http://'+s.ip+'/'],['Signal WiFi',s.rssi_wifi+' dBm'],
   ['Flux KiwiSDR',(s.debit/1000).toFixed(1).replace('.',',')+' ko/s'],['Coupures du son',s.coupures],['Écran',s.ips.toFixed(0)+' images/s'],

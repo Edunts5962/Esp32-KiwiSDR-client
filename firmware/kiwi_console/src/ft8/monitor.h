@@ -1,3 +1,9 @@
+/* CORRECTIF 1 (17/12/2026, kiwi_console v0.18.1-BETA) :
+   monitor_process() placait deux tableaux de travail de la FFT sur la pile (~31 Ko a 12 kHz).
+   La pile de la tache ft8 (16 Ko) debordait : "Stack canary watchpoint triggered (ft8)" puis
+   redemarrage de la carte. Ces tableaux sont maintenant reserves une fois en PSRAM dans
+   monitor_init() (champs timedata / freqdata) et liberes dans monitor_free().
+   Resultats du decodage identiques (31 enregistrements de test, 285 messages). */
 #ifndef _INCLUDE_MONITOR_H_
 #define _INCLUDE_MONITOR_H_
 
@@ -33,6 +39,8 @@ typedef struct
     float fft_norm;      ///< FFT normalization factor
     float* window;       ///< Window function for STFT analysis (nfft samples)
     float* last_frame;   ///< Current STFT analysis frame (nfft samples)
+    kiss_fft_scalar* timedata; ///< port kiwi_console : tampon de travail (nfft), hors pile
+    kiss_fft_cpx* freqdata;    ///< port kiwi_console : tampon de travail (nfft/2+1), hors pile
     ftx_waterfall_t wf;  ///< Waterfall object
     float max_mag;       ///< Maximum detected magnitude (debug stats)
 

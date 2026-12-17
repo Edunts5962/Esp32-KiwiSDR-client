@@ -1,3 +1,9 @@
+// CORRECTIF 1 (17/12/2026, v0.18.1-BETA) :
+//   - Decodeurs : l'onglet FT8 de l'ecran de la carte ne reagissait pas (seuls les 3 premiers
+//     onglets etaient acceptes, au doigt comme au bouton rotatif).
+//   - Reglages > Carte SD : bouton "Relire" quand la carte est absente (carte inseree apres
+//     le demarrage) ; commande "sdrelire" de la page web.
+//
 // interface.cpp - ecrans du client KiwiSDR
 //
 //   RADIO       frequence, S-metre, spectre, waterfall tactile, barre de boutons
@@ -122,7 +128,7 @@ enum {
     B_LISTE = 80,                  // + ligne visible
     B_TOUCHE = 120,                // + 0..14 (pave)
     B_BANDE_RAC = 140,             // + 0..11
-    B_ONGLET = 160,                // + 0..2
+    B_ONGLET = 160,                // + 0..3 (CW, RTTY, FAX, FT8)
     B_DEC_EFFACER = 170, B_DEC_CALER, B_DEC_INV, B_DEC_SAUVER, B_DEC_INFO1, B_DEC_INFO2, B_DEC_SPECTRE, B_DEC_IMAGE, B_DEC_LISTE, B_DEC_CARTE,
     B_REG = 200,                   // + ligne de reglage
     B_REG_LISTE = 260,
@@ -144,6 +150,7 @@ enum {
     B_SQUELCH = 544,               // + 0..3
     B_NUIT = 548,                  // + 0..3
     B_CW_BANDEAU = 570, B_OPT_CWTXT, B_AUD_SEUIL,
+    B_SD_RELIRE = 590,
     B_SAM_SEG = 576,               // + 0..3 (AM synchrone : arret, deux bandes, haute, basse)
     B_WR_STOP = 600, B_WR_FAV, B_WR_FM, B_WR_VOL, B_FM_WEB,
     B_WR_RAPIDE = 610,             // + 0..5
@@ -5222,9 +5229,11 @@ static void ecran_reglages()
         }
         case R_ETIQ: { static const char *S[4] = { "Non", "EiBi", "Commu.", "Propr." }; segments(150, y, 162, S, 4, cfg::R.etiquettes, B_REG + 50); break; }
         case R_SD: {
-            texte(150, y + 9, tronquer(plat_sd_etat(), POLICE_11, plat_sd() ? 160 : 70), POLICE_11, plat_sd() ? VERT : AMBRE);
-            if (!plat_sd()) {
+            if (plat_sd()) texte(150, y + 9, tronquer(plat_sd_etat(), POLICE_11, 160), POLICE_11, VERT);
+            else {
+                // carte absente : relire (carte inseree apres le demarrage) ou formater ; la raison est sur la page web
                 bool c = a_confirmer == R_SD && t_ms - t_confirme < 3000;
+                bouton(140, y + 3, 80, 24, "Relire", B_SD_RELIRE, 0);
                 bouton(224, y + 3, 88, 24, c ? "Confirmer ?" : "Formater", id, c ? 2 : 0);
             }
             break;
@@ -5842,7 +5851,7 @@ static void action(const Zone &z, int x, int y)
         aller(E_RADIO);
         return;
     }
-    if (id >= B_ONGLET && id < B_ONGLET + 3) { choisir_decodeur(id - B_ONGLET); return; }
+    if (id >= B_ONGLET && id < B_ONGLET + dec::NB) { choisir_decodeur(id - B_ONGLET); return; }   // correctif 1 : FT8 compris
     if (id >= B_FAV_LIGNE && id < B_FAV_LIGNE + MAX_FAV) { ouvrir_favori(id - B_FAV_LIGNE); return; }
     // reglages
     if (id == B_REG + R_ADPCM) { cfg::R.adpcm = !cfg::R.adpcm; cfg::marquer(); kw::regler_compression(); return; }
@@ -5854,6 +5863,11 @@ static void action(const Zone &z, int x, int y)
         if (r == R_ETALONNER) { plat_etalonner(); return; }
         if (mot::enregistre()) { message("Arrête d'abord l'enregistrement"); return; }
         message(plat_sd_formater() ? "Carte SD formatée (FAT32)" : "Échec du formatage : vérifie la carte");
+        return;
+    }
+    if (id == B_SD_RELIRE) {
+        if (mot::enregistre()) { message("Arrête d'abord l'enregistrement"); return; }
+        message(plat_sd_relire() ? "Carte SD lue" : "Pas de carte SD : vérifie qu'elle est en FAT32");
         return;
     }
     if (id >= B_REG + 50 && id < B_REG + 54) { cfg::R.etiquettes = (uint8_t)(id - B_REG - 50); cfg::marquer(); kw::regler_etiquettes(); return; }
@@ -6721,6 +6735,10 @@ static void executer(char *o)
         cfg::marquer();
     }
     else if (!strcmp(o, "etalon")) plat_etalonner();
+    else if (!strcmp(o, "sdrelire")) {
+        if (mot::enregistre()) message("Arrête d'abord l'enregistrement");
+        else message(plat_sd_relire() ? "Carte SD lue" : "Pas de carte SD : vérifie qu'elle est en FAT32");
+    }
     else if (!strcmp(o, "sdformat")) {
         if (mot::enregistre()) message("Arrête d'abord l'enregistrement");
         else message(plat_sd_formater() ? "Carte SD formatée (FAT32)" : "Échec du formatage : vérifie la carte");

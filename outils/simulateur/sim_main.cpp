@@ -64,6 +64,7 @@ bool plat_liste_en_cours() { return g_liste; }
 bool plat_sd() { return true; }
 const char *plat_sd_etat() { return "29,6 Go libres sur 31,9 Go"; }
 bool plat_sd_formater() { return true; }
+bool plat_sd_relire() { return true; }
 bool plat_fichier_ouvrir(const char *c) { g_nom_fichier = c; g_fichier.clear(); return true; }
 bool plat_fichier_ecrire(const void *d, size_t n) { g_fichier.insert(g_fichier.end(), (const uint8_t *)d, (const uint8_t *)d + n); return true; }
 bool plat_fichier_ecrire_a(size_t p, const void *d, size_t n) { if (p + n > g_fichier.size()) return false; memcpy(&g_fichier[p], d, n); return true; }

@@ -1,3 +1,9 @@
+/* CORRECTIF 1 (17/12/2026, kiwi_console v0.18.1-BETA) :
+   monitor_process() placait deux tableaux de travail de la FFT sur la pile (~31 Ko a 12 kHz).
+   La pile de la tache ft8 (16 Ko) debordait : "Stack canary watchpoint triggered (ft8)" puis
+   redemarrage de la carte. Ces tableaux sont maintenant reserves une fois en PSRAM dans
+   monitor_init() (champs timedata / freqdata) et liberes dans monitor_free().
+   Resultats du decodage identiques (31 enregistrements de test, 285 messages). */
 #include "monitor.h"
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -76,6 +82,10 @@ void monitor_init(monitor_t* me, const monitor_config_t* cfg)
         // me->window[i] = (i < len_window) ? hann_i(i, len_window) : 0;
     }
     me->last_frame = (float*)calloc(me->nfft, sizeof(me->last_frame[0]));
+    /* port kiwi_console, correctif 1 (v0.18.1) : ces deux tableaux etaient sur la pile (VLA), soit ~31 Ko a 12 kHz :
+       debordement de la pile de la tache ft8 (Stack canary watchpoint). Ils vont maintenant en PSRAM. */
+    me->timedata = (kiss_fft_scalar*)ft8_malloc(me->nfft * sizeof(kiss_fft_scalar));
+    me->freqdata = (kiss_fft_cpx*)ft8_malloc((me->nfft / 2 + 1) * sizeof(kiss_fft_cpx));
 
     LOG(LOG_INFO, "Block size = %d\n", me->block_size);
     LOG(LOG_INFO, "Subblock size = %d\n", me->subblock_size);
@@ -121,6 +131,10 @@ void monitor_free(monitor_t* me)
     free(me->fft_work);
     free(me->last_frame);
     free(me->window);
+    free(me->timedata);
+    free(me->freqdata);
+    me->timedata = NULL;
+    me->freqdata = NULL;
 }
 
 void monitor_reset(monitor_t* me)
@@ -135,6 +149,8 @@ void monitor_process(monitor_t* me, const float* frame)
     // Check if we can still store more waterfall data
     if (me->wf.num_blocks >= me->wf.max_blocks)
         return;
+    if (!me->timedata || !me->freqdata)   /* port kiwi_console : memoire refusee */
+        return;
 
     int offset = me->wf.num_blocks * me->wf.block_stride;
     int frame_pos = 0;
@@ -142,8 +158,8 @@ void monitor_process(monitor_t* me, const float* frame)
     // Loop over block subdivisions
     for (int time_sub = 0; time_sub < me->wf.time_osr; ++time_sub)
     {
-        kiss_fft_scalar timedata[me->nfft];
-        kiss_fft_cpx freqdata[me->nfft / 2 + 1];
+        kiss_fft_scalar* timedata = me->timedata;   /* port kiwi_console : hors pile */
+        kiss_fft_cpx* freqdata = me->freqdata;
 
         // Shift the new data into analysis frame
         for (int pos = 0; pos < me->nfft - me->subblock_size; ++pos)

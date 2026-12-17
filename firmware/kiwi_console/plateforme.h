@@ -1,3 +1,5 @@
+// CORRECTIF 1 (17/12/2026, v0.18.1-BETA) : ajout de plat_sd_relire().
+//
 // plateforme.h - ce que le coeur du programme demande au materiel.
 // Implemente par kiwi_console.ino (carte ES3C28P) et par le simulateur PC
 // (outils/simulateur/sim_main.cpp). Tout le reste (protocole KiwiSDR,
@@ -42,6 +44,7 @@ bool plat_vhf_liste_en_cours();
 // ---- carte SD ----
 bool plat_sd();
 const char *plat_sd_etat();               // "29,7 Go libres" ou la raison de l'echec
+bool plat_sd_relire();                    // nouvelle lecture (carte inseree apres le demarrage), bloquant
 bool plat_sd_formater();                  // formate en FAT32 (carte illisible), bloquant
 // enregistrement : ouvre / ajoute / ferme un fichier sur la SD
 bool plat_fichier_ouvrir(const char *chemin);
