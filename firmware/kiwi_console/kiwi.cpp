@@ -1,3 +1,16 @@
+// CORRECTIF 3 (17/12/2026, v0.18.1-BETA) : son compresse (IMA-ADPCM) qui devenait silencieux en cours
+//   d'ecoute (S-metre et waterfall normaux). CAUSE : un paquet du KiwiSDR porte 2048 echantillons (1024 octets
+//   compresses) ; la limite de 2046 echantillons sautait le dernier octet de chaque paquet, le decodeur se
+//   decalait sans arret. Corrige (place pour 4096 echantillons). Protections en plus : Garde (garde_adpcm.h) : niveau continu, saturation ou son
+//   anormalement faible -> "SET reinit" puis decodeur remis a zero au paquet RESTART, comme le client web
+//   officiel ; second essai en coupant puis remettant la compression. Decodeur aussi remis a zero quand le
+//   type de paquet change. Bouton "Audio compresse" : plus de remise a zero d'un seul cote.
+//
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : compteurs pour le moniteur (diag_flux) : paquets de son recus,
+//   heure du dernier, trames de waterfall. Rien d'autre ne change.
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : relancer() : quand la liaison est morte sans avoir ete fermee
+//   (WiFi ou relais en panne), nouvelle session (nouvel horodatage) au meme recepteur.
+//
 // kiwi.cpp - protocole KiwiSDR : commandes, messages, son, waterfall
 #include "kiwi.h"
 #include "audio.h"
@@ -7,6 +20,7 @@
 #include "plateforme.h"
 #include "serveurs.h"
 #include "fmliste.h"
+#include "garde_adpcm.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -66,6 +80,14 @@ static float s_foff = 0;                       // kHz
 static volatile float s_wf_cf = 7074, s_wf_span = 234.375f;
 static int s_limite = 0;
 static Adpcm s_adpcm;
+// correctif 3 : resynchronisation du son compresse (comme le client web officiel du KiwiSDR)
+static GardeAdpcm s_garde;
+static int s_comp_prec = -1;                    // dernier paquet compresse (1) ou non (0), -1 : aucun
+static bool s_att_restart = false;              // "SET reinit" envoye : on attend un paquet marque RESTART
+static bool s_bascule = false;                  // second essai : compression coupee puis remise
+static uint32_t s_t_reinit = 0;
+static uint32_t s_resynchros = 0;
+static const uint8_t SND_COMPRESSE = 0x10, SND_RESTART = 0x20;
 static bool s_compresse = true;
 static uint32_t s_octets = 0, s_debit = 0, s_t_debit = 0;
 static uint32_t s_t_vie[2] = { 0, 0 };
@@ -321,6 +343,20 @@ void connecter(const char *hote, uint16_t port, const char *mdp, const char *nom
     etat_msg(CONNEXION, "Connexion…");
     s_t_connexion = plat_ms();
     s_gen = s_gen + 1;
+}
+
+bool relancer(const char *raison)
+{
+    if (!s_voulu || !s_hote[0]) return false;
+    s_horodatage = 1000000u + plat_ms() / 10;          // nouvelle paire SND + W/F (l'ancienne est peut-etre encore occupee)
+    s_echecs = 0;
+    s_canal = s_nb_cascades = -1;
+    j_raz();
+    j_ajout(J_COURS, "Reconnexion (%s)", raison ? raison : "liaison perdue");
+    etat_msg(CONNEXION, "Reconnexion…");
+    s_t_connexion = plat_ms();
+    s_gen = s_gen + 1;                                  // la plateforme ferme et rouvre les deux canaux
+    return true;
 }
 
 void deconnecter()
@@ -627,6 +663,7 @@ int gain_manuel() { return s_gain_man; }
 static void ow_mod();
 static void cmd_mod()
 {
+    s_garde.raz();                                     // correctif 3 : niveau du son a reapprendre
     if (s_proto == cfg::OWRX) { ow_mod(); return; }
     int bas, haut, m = cfg::R.mode;
     cfg::bande_passante(m, cfg::R.bp[m], &bas, &haut);
@@ -646,6 +683,7 @@ static void cmd_mod()
 
 static void cmd_agc()
 {
+    s_garde.raz();                                     // correctif 3 : niveau du son a reapprendre
     static const int DECAY[4] = { 1000, 2000, 1000, 300 };   // off / lent / moyen / rapide
     static const int HANG[4] = { 0, 1, 0, 0 };
     int a = cfg::R.agc & 3;
@@ -756,6 +794,10 @@ void ouvert(int c)
     if (c == SND) j_ajout(J_COURS, "Attente de l'accès…");
     if (c == SND) {
         s_adpcm = Adpcm();
+        s_garde.raz();                                  // correctif 3
+        s_comp_prec = -1;
+        s_att_restart = s_bascule = false;
+        s_t_reinit = 0;
         s_snd_pret = false;
         aud::vider();
         s_rssi = -127;
@@ -924,10 +966,21 @@ static void msg(int c, const uint8_t *d, size_t n)
     }
 }
 
+// correctif 4 : compteurs du moniteur (totaux, lus par une autre tache : une valeur un peu ancienne ne gene pas)
+static volatile uint32_t s_tot_son = 0, s_t_son = 0, s_tot_wf = 0;
+void diag_flux(uint32_t *paquets_son, uint32_t *t_dernier_son_ms, uint32_t *trames_cascade)
+{
+    *paquets_son = s_tot_son;
+    *t_dernier_son_ms = s_t_son;
+    *trames_cascade = s_tot_wf;
+}
+
 static void son(const uint8_t *d, size_t n)
 {
     // "SND" + drapeaux(1) + sequence(4, petit-boutiste) + S-metre(2, gros-boutiste) + donnees
     if (n < 10) return;
+    s_tot_son = s_tot_son + 1;                 // correctif 4
+    s_t_son = plat_ms();
     uint8_t drapeaux = d[3];
     uint16_t sm = (uint16_t)(d[8] << 8 | d[9]);
     s_rssi = 0.1f * sm - 127.0f;
@@ -935,17 +988,91 @@ static void son(const uint8_t *d, size_t n)
     const uint8_t *p = d + 10;
     size_t l = n - 10;
     if (drapeaux & 0x08) return;               // stereo / IQ : pas utilise ici
-    static int16_t *ech = nullptr;                    // 4 Ko en PSRAM
-    if (!ech) ech = (int16_t *)plat_malloc_ps(2048 * sizeof(int16_t));
+    // correctif 3 : un paquet du KiwiSDR porte 2048 echantillons (1024 octets compresses). L'ancienne limite
+    // (2046) sautait le dernier octet de chaque paquet compresse : le decodeur se decalait sans arret, d'ou
+    // les silences. Place pour 4096 echantillons, et tout le paquet est decode.
+    static const int CAP = 4096;
+    static int16_t *ech = nullptr;                    // 8 Ko en PSRAM
+    if (!ech) ech = (int16_t *)plat_malloc_ps(CAP * sizeof(int16_t));
     if (!ech) return;
+    {   // diagnostic : taille du premier paquet, et paquets manquants (numero de sequence)
+        static bool vu = false;
+        static uint32_t seq_prec = 0, manquants = 0;
+        uint32_t seq = (uint32_t)d[4] | (uint32_t)d[5] << 8 | (uint32_t)d[6] << 16 | (uint32_t)d[7] << 24;
+        if (!vu) {
+            vu = true;
+            char m[48];
+            snprintf(m, sizeof m, "%u octets, %s", (unsigned)l, (drapeaux & SND_COMPRESSE) ? "compresse" : "brut");
+            plat_journal("SND", "paquet", m);
+        } else if (seq != seq_prec + 1 && seq > seq_prec) {
+            manquants += seq - seq_prec - 1;
+            char m[48];
+            snprintf(m, sizeof m, "%u paquet(s) manquant(s), %u en tout", (unsigned)(seq - seq_prec - 1), (unsigned)manquants);
+            plat_journal("SND", "sequence", m);
+            if ((drapeaux & SND_COMPRESSE) && !s_att_restart) {   // son compresse : un paquet perdu decale le decodeur
+                envoyer(SND, "SET reinit");
+                s_att_restart = true;
+                s_bascule = false;
+                s_t_reinit = plat_ms();
+            }
+        }
+        seq_prec = seq;
+    }
+    // correctif 3 : le decodeur repart de zero en meme temps que le codeur du serveur
+    bool comp = (drapeaux & SND_COMPRESSE) != 0;
+    if (drapeaux & SND_RESTART) {              // le serveur a remis son codeur a zero ("SET reinit")
+        s_adpcm = Adpcm();
+        s_garde.raz();
+        if (s_att_restart) { s_att_restart = false; plat_journal("SND", "resynchro", "son compresse recale (RESTART)"); }
+    }
+    if (s_comp_prec >= 0 && (int)comp != s_comp_prec) {   // passage compresse <-> non compresse : codeur remis a zero
+        s_adpcm = Adpcm();
+        s_garde.raz();
+        if (comp && s_att_restart && s_bascule) { s_att_restart = s_bascule = false; plat_journal("SND", "resynchro", "son compresse recale (compression coupee puis remise)"); }
+    }
+    s_comp_prec = comp ? 1 : 0;
+    if (drapeaux & 0x05) s_garde.raz();        // nouvelle frequence / mode (0x04) ou filtre (0x01) : niveau a reapprendre
     int k = 0;
-    if (drapeaux & 0x10) {                     // compresse : 2 echantillons par octet
-        for (size_t i = 0; i < l && k < 2046; i++) {
+    if (comp) {                                // compresse : 2 echantillons par octet
+        for (size_t i = 0; i < l && k + 2 <= CAP; i++) {
             ech[k++] = s_adpcm.un(p[i] & 0x0F);
             ech[k++] = s_adpcm.un(p[i] >> 4);
         }
+        uint32_t t = plat_ms();
+        if (s_att_restart) {
+            // en attendant le recalage : silence (le son decode est faux)
+            memset(ech, 0, k * sizeof(int16_t));
+            if (t - s_t_reinit > 3000) {
+                if (!s_bascule) {              // pas de RESTART (serveur ancien ?) : on coupe puis remet la compression
+                    envoyer(SND, "SET compression=0");
+                    envoyer(SND, "SET compression=1");
+                    s_bascule = true;
+                    s_t_reinit = t;
+                    plat_journal("SND", "resynchro", "pas de RESTART : compression coupee puis remise");
+                } else {
+                    s_att_restart = s_bascule = false;
+                    plat_journal("SND", "resynchro", "echec : decocher Audio compresse");
+                }
+            }
+        } else {
+            int alerte = s_garde.ajouter(ech, k, s_rssi);
+            if (alerte && (!s_t_reinit || t - s_t_reinit > 10000)) {
+                envoyer(SND, "SET reinit");
+                s_att_restart = true;
+                s_bascule = false;
+                s_t_reinit = t;
+                s_resynchros++;
+                char m[64];
+                snprintf(m, sizeof m, "%s moy %.0f eff %.0f sat %.0f%% : reinit n%u",
+                         alerte == 1 ? "continu" : "faible", s_garde.moyenne, s_garde.efficace,
+                         100.0f * s_garde.part_sat, (unsigned)s_resynchros);
+                plat_journal("SND", "resynchro", m);
+                memset(ech, 0, k * sizeof(int16_t));
+                aud::vider();                   // le son faux deja en reserve n'est pas joue
+            }
+        }
     } else {
-        for (size_t i = 0; i + 1 < l && k < 2048; i += 2) ech[k++] = (int16_t)(p[i] << 8 | p[i + 1]);
+        for (size_t i = 0; i + 1 < l && k < CAP; i += 2) ech[k++] = (int16_t)(p[i] << 8 | p[i + 1]);
     }
     aud::pousser(ech, k);
     if (!s_son1 && k > 0) {
@@ -974,6 +1101,7 @@ static void cascade(const uint8_t *d, size_t n)
 {
     // "W/F" + 1 octet + x_bin(4) + drapeaux_zoom(4) + sequence(4) + donnees
     s_diag_wf++;
+    s_tot_wf = s_tot_wf + 1;                   // correctif 4
     s_diag_wf_n = (uint32_t)n;
     if (n < 16 + 256) return;
     if (!s_t_wf1) {
@@ -1056,8 +1184,16 @@ void tic(uint32_t ms)
     if (d_comp && s_snd_pret) {
         d_comp = false;
         s_compresse = cfg::R.adpcm != 0;
-        s_adpcm = Adpcm();
         envoyer(SND, "SET compression=%d", s_compresse ? 1 : 0);
+        // correctif 3 : le decodeur n'est plus remis a zero ici (si le serveur etait deja en compresse, il
+        // ne remet pas son codeur a zero : decalage). Le changement de type de paquet le remet a zero, et
+        // en reactivant, "SET reinit" recale les deux cotes au paquet RESTART.
+        if (s_compresse) {
+            envoyer(SND, "SET reinit");
+            s_att_restart = true;
+            s_bascule = false;
+            s_t_reinit = ms;
+        }
     }
     for (int c = 0; c < 2; c++) {
         if (s_ouvert[c] && ms - s_t_vie[c] > 2000) {
@@ -1390,6 +1526,8 @@ static int ow_adpcm(const uint8_t *p, size_t l, int16_t *o, int nmax, bool stere
 
 static void ow_son(const uint8_t *p, size_t l, int fs, bool stereo)
 {
+    s_tot_son = s_tot_son + 1;                           // correctif 4 (OpenWebRX)
+    s_t_son = plat_ms();
     if (fs != s_ow_fs) {                                 // passage FM large <-> autres modes
         s_ow_fs = fs;
         s_ow_dec = AdpcmSync();
@@ -1479,6 +1617,7 @@ static void ow_spectre(const uint8_t *p, size_t l)
         jv(false);
     }
     s_diag_wf++;
+    s_tot_wf = s_tot_wf + 1;                   // correctif 4
     s_diag_wf_n = (uint32_t)l;
     wf::ligne(ligne, 1024);
 }

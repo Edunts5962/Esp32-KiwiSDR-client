@@ -1,3 +1,6 @@
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : plus_proche_libre() accepte une fonction pour ecarter des recepteurs ;
+//   recepteurs ajoutes a la main enregistres a leur taille reelle (avant : toujours 12 cases, 1656 octets).
+//
 // serveurs.cpp - lecture de la liste publique, distances, regions
 #include "serveurs.h"
 #include "reglages.h"
@@ -100,15 +103,18 @@ static void sauver_perso()
         memcpy(t[i].mdp, s_perso[i].mdp, sizeof t[i].mdp);
         t[i].port = s_perso[i].port;
     }
-    plat_nvs_ecrire("perso", t, sizeof t);
+    plat_nvs_ecrire("perso", t, sizeof(Perso) * s_nperso);   // correctif 7 : seulement ceux qui existent
 }
 
 void init()
 {
     static Perso t[MAX_PERSO];
     s_nperso = 0;
-    if (plat_nvs_lire("perso", t, sizeof t)) {
-        for (int i = 0; i < MAX_PERSO; i++) {
+    memset(t, 0, sizeof t);
+    // correctif 7 : taille variable ; l'ancien format (12 cases, 1656 octets) se lit pareil puis est raccourci
+    size_t n = plat_nvs_taille("perso");
+    if (n && n % sizeof(Perso) == 0 && n <= sizeof t && plat_nvs_lire("perso", t, n)) {
+        for (int i = 0; i < (int)(n / sizeof(Perso)); i++) {
             if (!t[i].hote[0]) continue;
             Serveur &s = s_perso[s_nperso++];
             memset(&s, 0, sizeof s);
@@ -120,6 +126,7 @@ void init()
             snprintf(s.lieu, sizeof s.lieu, "Ajouté à la main");
             completer(s);
         }
+        if (n == sizeof t && s_nperso < MAX_PERSO) sauver_perso();
     }
     if (!s_pub) s_pub = (Serveur *)malloc(sizeof(Serveur) * MAX_PUBLICS);
 }
@@ -363,7 +370,7 @@ int chercher(const char *texte, const Serveur **sortie, int nmax)
     return n;
 }
 
-const Serveur *plus_proche_libre(float lat, float lon, uint16_t *km, const char *sauf_hote)
+const Serveur *plus_proche_libre(float lat, float lon, uint16_t *km, const char *sauf_hote, bool (*exclure)(const char *hote))
 {
     const Serveur *m = nullptr;
     uint16_t best = 0xFFFF;
@@ -371,6 +378,7 @@ const Serveur *plus_proche_libre(float lat, float lon, uint16_t *km, const char 
         const Serveur &s = s_pub[i];
         if (s.umax && s.users >= s.umax) continue;        // plein
         if (sauf_hote && !strcmp(s.hote, sauf_hote)) continue;   // celui qui vient d'echouer
+        if (exclure && exclure(s.hote)) continue;          // correctif 7 : a echoue il y a peu
         if (s.lat == 0 && s.lon == 0) continue;           // position inconnue
         uint16_t d = distance_km(lat, lon, s.lat, s.lon);
         if (d < best) { best = d; m = &s; }

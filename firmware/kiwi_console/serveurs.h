@@ -1,3 +1,5 @@
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : plus_proche_libre() peut ecarter des recepteurs (ceux qui viennent d'echouer).
+//
 // serveurs.h - liste des recepteurs KiwiSDR : liste publique + recepteurs perso
 //
 // La liste publique est lue ligne par ligne pendant le telechargement
@@ -55,7 +57,9 @@ void recalculer_distances();    // apres changement de position
 int chercher(const char *texte, const Serveur **sortie, int nmax);
 
 // recepteur public libre le plus proche d'un point (emetteur d'une station), nullptr si aucun
-const Serveur *plus_proche_libre(float lat, float lon, uint16_t *km, const char *sauf_hote = nullptr);
+// correctif 7 : exclure(hote) vrai -> recepteur ecarte (par exemple : vient d'echouer)
+const Serveur *plus_proche_libre(float lat, float lon, uint16_t *km, const char *sauf_hote = nullptr,
+                                 bool (*exclure)(const char *hote) = nullptr);
 
 // outils : minuscules sans accents (recherche) ; distance en km
 void plier(const char *src, char *dst, size_t n);

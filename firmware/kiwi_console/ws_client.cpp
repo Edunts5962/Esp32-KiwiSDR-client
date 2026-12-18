@@ -1,3 +1,5 @@
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : delai de connexion TCP ramene de 10 s a 5 s.
+//
 // ws_client.cpp - voir ws_client.h
 #include "ws_client.h"
 #include "esp_heap_caps.h"
@@ -52,7 +54,10 @@ bool WsClient::connecter(const char *hote, uint16_t port, const char *chemin, co
         m_c = &m_tcp;
     }
     // 10 s pour les recepteurs lointains ou charges (3 s par defaut)
-    if (!(tls ? m_c->connect(hote, port) : m_tcp.connect(hote, port, 10000))) {
+    // correctif 7 : 5 s. Une connexion bloque la tache reseau (page web, autres canaux) pendant toute l'attente ;
+    // un recepteur qui ne repond pas en 5 s ne repondra pas en 10 (constate : sdr.mimosys.net hors ligne,
+    // 10 s perdues a chaque essai, la page web ne repondait plus). Les relais repondent en moins d'une seconde.
+    if (!(tls ? m_c->connect(hote, port) : m_tcp.connect(hote, port, 5000))) {
         if (tls) {
             char e[64] = "";
             m_tls.lastError(e, sizeof e);

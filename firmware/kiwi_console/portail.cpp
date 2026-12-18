@@ -1,3 +1,6 @@
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : /api/reglages donne "moniteur" (moniteur de test allume).
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : /api/notes : liste des correctifs installes (notes_version.h).
+//
 // portail.cpp - interface web complete : la meme radio que sur l'ecran de la carte
 //
 // Une page unique (page_web.h) dialogue avec la carte par une petite API :
@@ -23,6 +26,7 @@
 // Les ordres passent par ui::commande() : c'est la tache de l'ecran qui les applique,
 // donc la carte et la page web restent toujours d'accord.
 #include "portail.h"
+#include "notes_version.h"   // correctif 7
 #include <WiFi.h>
 #include "kiwi.h"
 #include "audio.h"
@@ -970,6 +974,27 @@ static void api_fax()
 }
 
 // ------------------------------------------------------------------ reglages et systeme
+// correctif 7 : liste des correctifs installes, pour l'onglet Reglages de la page web
+static void api_notes()
+{
+    String o;
+    o.reserve(3000);
+    o += '[';
+    for (int i = 0; i < NB_NOTES_VERSION; i++) {
+        const NoteVersion &n = NOTES_VERSION[i];
+        o += '{';
+        champ(o, "n", n.num);
+        champ(o, "d", n.date);
+        champ(o, "t", n.titre);
+        cle(o, "x");
+        js(o, n.texte);
+        o += '}';
+        if (i + 1 < NB_NOTES_VERSION) o += ',';
+    }
+    o += ']';
+    W->send(200, "application/json", o);
+}
+
 static void api_reglages()
 {
     String o;
@@ -984,6 +1009,7 @@ static void api_reglages()
     champ(o, "ampli", (long)cfg::R.ampli_bas);
     champ(o, "lim", (long)cfg::R.limiteur);
     champ(o, "suivre", (long)ui::suit_page_web());
+    champ(o, "moniteur", (long)ui::moniteur_actif());   // correctif 4
     { int g, a, nu, ct; ui::options2(&g, &a, &nu, &ct); champ(o, "graves", (long)g); champ(o, "aigus", (long)a); champ(o, "nuit", (long)nu); champ(o, "cwtxt", (long)ct); }
     { int sq, sam, rep, vox, muet; ui::options(&sq, &sam, &rep, &vox, &muet); champ(o, "sq", (long)sq); champ(o, "sam", (long)sam); champ(o, "reprise", (long)rep); champ(o, "vox", (long)vox); }
     champ(o, "etiq", (long)cfg::R.etiquettes);
@@ -1132,6 +1158,7 @@ void portail_init(WebServer &s)
     s.on("/api/webradio", HTTP_GET, api_webradio);
     s.on("/api/fax", HTTP_GET, api_fax);
     s.on("/api/reglages", HTTP_GET, api_reglages);
+    s.on("/api/notes", HTTP_GET, api_notes);          // correctif 7
     s.on("/api/son", HTTP_GET, api_son);
     s.on("/api/trad", HTTP_POST, api_trad_ajouter);
     s.on("/api/trad", HTTP_GET, api_trad);

@@ -4,8 +4,45 @@
 //     dans src/ft8/monitor.c.
 //   - FT8 : tache "ft8" en priorite 0 (comme la tache de repos IDLE0) : le decodage, long de
 //     plusieurs secondes, declenchait le chien de garde ("task_wdt ... IDLE0") puis un redemarrage.
+// CORRECTIF 2 (17/12/2026, v0.18.1-BETA) : FT8 plus rapide
+//   - tache "ft8" sur le coeur 1 (priorite 0) au lieu du coeur 0, deja pris par le son, le reseau et l'ecran ;
+//   - ecran limite a 10 images/s pendant le FT8 (loop) ;
+//   - moniteur serie : temps de chaque etape du decodage, DT median, periodes sautees ; charge des deux coeurs.
 //   - Carte SD : plat_sd_relire() (bouton "Relire"), sans effet si la carte est deja lue ;
 //     message d'erreur qui rappelle le FAT32.
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : diagnostic (rien d'autre ne change dans le fonctionnement)
+//   - tache "moniteur" (coeur 1) : une mesure par seconde (charge des coeurs et tache la plus gourmande,
+//     memoire, pile la plus basse) pour le moniteur en surimpression, et une ligne "Moniteur" dans le
+//     moniteur serie toutes les 10 s ;
+//   - "boite noire" : chaque tache note ce qu'elle fait dans une memoire qui survit a un redemarrage
+//     (pas a une coupure de courant) ; apres un plantage ou un chien de garde, le moniteur serie affiche
+//     ce que faisait chaque tache et depuis combien de temps.
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : stabilite (cause des blocages trouvee avec le moniteur)
+//   - WiFi perdu en cours d'utilisation : la carte passait en point d'acces de secours au bout de 20 s et ne
+//     reessayait plus jamais la box (il fallait un RESET). Maintenant : reconnexion automatique sans fin ; le
+//     point d'acces ne sert qu'au demarrage (box jamais trouvee) et, avec un reseau enregistre, la carte
+//     redemarre pour reessayer la box si personne ne s'y connecte pendant 3 min. Raison de chaque coupure
+//     (code de la box) et perte d'adresse IP dans le moniteur serie ; "reseau enregistre : oui/non" au demarrage.
+//   - Liaison KiwiSDR morte sans avoir ete fermee (plus aucun son pendant 8 s) : la carte attendait
+//     indefiniment (waterfall et S-metre figes, plus de son). Maintenant : nouvelle session au meme recepteur.
+//   - Ecran limite a 15 images/s (10 pendant le FT8) : le coeur 0 etait a 99 %, la tache de repos IDLE0 ne
+//     tournait presque plus (cause probable du redemarrage par le chien de garde).
+//   - Moniteur : pile en PSRAM, coupures WiFi, reconnexions, memoire interne la plus basse.
+// CORRECTIF 6 (17/12/2026, v0.18.1-BETA) : le journal du moniteur serie ne bloque plus la carte quand elle est
+//   branchee a un PC dont le moniteur serie est ferme (port USB natif) : lignes envoyees d'un bloc, verrou entre
+//   taches, attente du pilote limitee. Avant : jusqu'a 2 s d'attente par caractere (demarrage de 53 s, tache reseau
+//   bloquee, donc son coupe et waterfall fige).
+// CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : boutons de test (moniteur allume) : "WiFi 30 s" coupe le WiFi 30 s
+//   puis laisse la reconnexion automatique travailler ; "Liaison" ignore le recepteur 12 s (liaison morte) pour
+//   voir la reconnexion au recepteur. Les boutons levent un drapeau, la tache reseau fait le reste.
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) :
+//   - memoire des reglages (NVS, 20 Ko) pleine : un enregistrement rate est signale (moniteur serie + message a
+//     l'ecran) au lieu d'etre perdu en silence ; etat de la memoire au demarrage ; la pile WiFi n'y recopie plus
+//     sa configuration (WiFi.persistent(false) : la carte garde son propre reglage "ssid"/"pass") et, si la
+//     memoire est presque pleine (moins d'une page disponible), l'ancienne copie de la pile WiFi est effacee ;
+//     enregistrer une liste vide efface la cle (avant : la liste d'avant revenait au demarrage) ;
+//   - connexions : le waterfall n'est essaye qu'une fois le son ouvert (recepteur injoignable : une seule attente
+//     par essai au lieu de deux).
 //
 // =====================================================================
 // kiwi_console.ino - client KiwiSDR autonome (version : KIWI_VERSION dans reglages.h)
@@ -59,6 +96,8 @@
 #include <TFT_eSPI.h>
 #include <time.h>
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
+#include "nvs.h"                                 // correctif 7 : etat de la memoire des reglages
 #include "mbedtls/platform.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
@@ -115,17 +154,40 @@ static bool s_sd_ok = false;
 static Preferences s_prefs;
 
 // ---- moniteur serie : chaque ligne commence par le temps ecoule depuis le demarrage ("  83.4 s") ----
+// correctif 6 : le journal ne doit jamais bloquer la carte. Avec le port USB natif de l'ESP32-S3 ("USB CDC On Boot"),
+// quand la carte est branchee a un PC qui ne lit pas le port (moniteur serie ferme), le pilote attendait jusqu'a
+// 2 s par caractere ; on envoyait caractere par caractere : une ligne pouvait bloquer la tache reseau (son,
+// waterfall) de longues secondes, et le demarrage attendait l'ouverture du moniteur (53 s constatees).
+// Maintenant : chaque morceau de texte part d'un seul bloc, un verrou evite que deux taches melangent leurs lignes,
+// et l'attente du pilote est limitee (voir setup). Si personne ne lit, les lignes sont perdues, la radio continue.
 class JournalSerie : public Print {
     bool debut = true;
+    SemaphoreHandle_t verrou = nullptr;
+    char tampon[256];
+    size_t n = 0;
+    void vider() { if (n) { Serial.write((const uint8_t *)tampon, n); n = 0; } }
+    void mettre(char c) { if (n == sizeof tampon) vider(); tampon[n++] = c; }
 public:
-    size_t write(uint8_t c) override
+    void init() { if (!verrou) verrou = xSemaphoreCreateMutex(); }
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t *b, size_t l) override
     {
-        if (debut && c != '\n' && c != '\r') { Serial.printf("%7.1f s ", millis() / 1000.0); debut = false; }
-        Serial.write(c);
-        if (c == '\n') debut = true;
-        return 1;
+        if (verrou && xSemaphoreTake(verrou, pdMS_TO_TICKS(50)) != pdTRUE) return l;   // une autre tache ecrit : ligne perdue
+        for (size_t i = 0; i < l; i++) {
+            char c = (char)b[i];
+            if (debut && c != '\n' && c != '\r') {
+                char p[16];
+                int k = snprintf(p, sizeof p, "%7.1f s ", millis() / 1000.0);
+                for (int j = 0; j < k; j++) mettre(p[j]);
+                debut = false;
+            }
+            mettre(c);
+            if (c == '\n') debut = true;
+        }
+        vider();
+        if (verrou) xSemaphoreGive(verrou);
+        return l;
     }
-    size_t write(const uint8_t *b, size_t n) override { for (size_t i = 0; i < n; i++) write(b[i]); return n; }
 };
 static JournalSerie LOG;
 
@@ -152,6 +214,70 @@ static void lire_raison()
     snprintf(s_raison, sizeof s_raison, "%s", t);
 }
 const char *plat_raison_demarrage() { return s_raison; }
+
+// =========================================================================
+// correctif 4 : "boite noire". Chaque tache note son etape et l'heure ; la zone n'est pas effacee au
+// redemarrage (__NOINIT_ATTR : memoire interne, gardee sauf coupure de courant). Apres un plantage ou un
+// chien de garde, setup() affiche ce que faisait chaque tache juste avant.
+// =========================================================================
+enum { BN_LOOP = 0, BN_ECRAN, BN_RESEAU, BN_AUDIO, BN_MOTEUR, BN_FT8, BN_MONITEUR, BN_NB };
+static const char *const BN_NOMS[BN_NB] = { "interface (loop, coeur 1)", "ecran (envoi, coeur 0)", "reseau (coeur 0)",
+                                            "audio (coeur 0)", "moteur (coeur 1)", "ft8 (coeur 1)", "moniteur (coeur 1)" };
+static const char *const BN_ETAPES[BN_NB][9] = {
+    { "-", "tactile", "dessin de l'image", "attente de l'ecran", "envoi direct", "", "", "", "" },
+    { "-", "attente d'une image", "envoi SPI a l'ecran", "", "", "", "", "", "" },
+    { "-", "WiFi", "connexions", "reception WebSocket", "protocole (tic, envoi)", "FM-DX", "taches et listes", "page web", "pause" },
+    { "-", "preparation du son", "envoi I2S au codec", "", "", "", "", "", "" },
+    { "-", "decodeurs / enregistrement", "pause", "", "", "", "", "", "" },
+    { "-", "pause", "decodage", "", "", "", "", "", "" },
+    { "-", "mesure", "pause", "", "", "", "", "", "" },
+};
+static const uint32_t BN_MAGIE = 0x4B42E004;
+struct BoiteNoire {
+    uint32_t magie;
+    uint32_t t_mesure;                 // derniere mesure du moniteur (millis)
+    uint32_t t[BN_NB];                 // heure de la derniere etape de chaque tache
+    uint8_t etape[BN_NB];
+    uint8_t ecran;                     // ecran affiche (ui::numero_ecran)
+    int8_t cpu[2];
+    char tache[2][16];
+    uint32_t ram_libre;
+    uint32_t son, wf;                  // totaux de paquets de son et de trames de waterfall
+};
+__NOINIT_ATTR static BoiteNoire s_bn;
+static bool s_bn_ok = false;           // remise a zero faite (setup) : on peut ecrire
+static inline void bn(int t, uint8_t e)
+{
+    if (!s_bn_ok) return;
+    s_bn.etape[t] = e;
+    s_bn.t[t] = millis();
+}
+static void bn_rapport()
+{
+    if (s_bn.magie == BN_MAGIE && s_plantage) {
+        uint32_t ref = s_bn.t_mesure;
+        for (int i = 0; i < BN_NB; i++) if (s_bn.t[i] > ref && s_bn.t[i] < 0x7FFFFFFF) ref = s_bn.t[i];
+        LOG.printf("[KIWI] Boite noire : la carte s'est arretee vers %.1f s apres son demarrage precedent, ecran %s\n",
+                   ref / 1000.0, ui::nom_ecran(s_bn.ecran));
+        int pire = -1;
+        uint32_t pire_age = 0;
+        for (int i = 0; i < BN_NB; i++) {
+            uint8_t e = s_bn.etape[i] < 9 ? s_bn.etape[i] : 0;
+            if (!e) { LOG.printf("[KIWI]   %-26s : pas lancee\n", BN_NOMS[i]); continue; }
+            uint32_t age = ref >= s_bn.t[i] ? ref - s_bn.t[i] : 0;
+            LOG.printf("[KIWI]   %-26s : %s, depuis %.1f s\n", BN_NOMS[i], BN_ETAPES[i][e], age / 1000.0);
+            bool longue = (i == BN_FT8 && e == 2) || (i == BN_MOTEUR && e == 2) || (i == BN_LOOP && e == 3);   // attentes normales
+            if (!longue && age > pire_age) { pire_age = age; pire = i; }
+        }
+        if (pire >= 0 && pire_age > 2000)
+            LOG.printf("[KIWI]   -> tache arretee la premiere : %s (%s)\n", BN_NOMS[pire], BN_ETAPES[pire][s_bn.etape[pire] < 9 ? s_bn.etape[pire] : 0]);
+        LOG.printf("[KIWI]   derniere mesure : coeur 0 %d %% (%.15s), coeur 1 %d %% (%.15s), memoire interne libre %u o, son %u paquets, waterfall %u trames\n",
+                   s_bn.cpu[0], s_bn.tache[0], s_bn.cpu[1], s_bn.tache[1], (unsigned)s_bn.ram_libre, (unsigned)s_bn.son, (unsigned)s_bn.wf);
+    }
+    memset(&s_bn, 0, sizeof s_bn);
+    s_bn.magie = BN_MAGIE;
+    s_bn_ok = true;
+}
 static volatile bool s_etalonner = false;
 
 uint32_t plat_ms() { return millis(); }
@@ -169,7 +295,18 @@ bool plat_nvs_lire(const char *cle, void *buf, size_t n)
     return s_prefs.getBytes(cle, buf, n) == n;
 }
 
-void plat_nvs_ecrire(const char *cle, const void *buf, size_t n) { s_prefs.putBytes(cle, buf, n); }
+// correctif 7 : un enregistrement rate (memoire des reglages pleine) est compte et signale
+static volatile uint32_t s_nvs_echecs = 0;
+uint32_t plat_nvs_echecs() { return s_nvs_echecs; }
+void plat_nvs_ecrire(const char *cle, const void *buf, size_t n)
+{
+    // taille 0 (liste vidée) : la clé est effacée ; putBytes n'écrit rien pour 0 octet et l'ancienne liste revenait
+    if (!n) { if (s_prefs.isKey(cle)) s_prefs.remove(cle); return; }
+    if (s_prefs.putBytes(cle, buf, n) != n) {
+        s_nvs_echecs = s_nvs_echecs + 1;
+        LOG.printf("[KIWI] Memoire des reglages pleine : \"%s\" (%u o) non enregistre\n", cle, (unsigned)n);
+    }
+}
 size_t plat_nvs_taille(const char *cle) { return s_prefs.isKey(cle) ? s_prefs.getBytesLength(cle) : 0; }
 
 void plat_ampli(bool actif_bas) { digitalWrite(PA_PIN, actif_bas ? LOW : HIGH); }
@@ -384,8 +521,10 @@ static void tache_audio(void *)
 {
     static int16_t sortie[2 * CH];
     for (;;) {
+        bn(BN_AUDIO, 1);                               // correctif 4 : boite noire
         aud::lire_sortie(sortie, CH);
         size_t n = 0;
+        bn(BN_AUDIO, 2);
         i2s_channel_write(s_tx, sortie, sizeof sortie, &n, portMAX_DELAY);
     }
 }
@@ -414,8 +553,11 @@ void plat_wifi_oublier()
 
 void plat_wifi_enregistrer(const char *ssid, const char *pass)
 {
-    s_prefs.putString("ssid", ssid);
-    s_prefs.putString("pass", pass);
+    // correctif 7 : verifier que le WiFi a bien ete enregistre (memoire des reglages pleine)
+    if (s_prefs.putString("ssid", ssid) != strlen(ssid) || s_prefs.putString("pass", pass) != strlen(pass)) {
+        s_nvs_echecs = s_nvs_echecs + 1;
+        LOG.println("[KIWI] Memoire des reglages pleine : le WiFi n'a pas pu etre enregistre");
+    }
     delay(500);
     ESP.restart();
 }
@@ -431,34 +573,157 @@ static void point_acces()
     LOG.printf("[KIWI] Point d'acces %s (mot de passe %s) - portail http://%s/\n", AP_NOM, AP_MDP, s_wifi_ip);
 }
 
+// correctif 6b : tests a la demande (drapeaux leves par l'interface ou la page web, traites par la tache reseau)
+static volatile bool s_test_wifi = false, s_test_liaison = false;
+bool plat_test_wifi()
+{
+    if (s_wifi != WIFI_OK) return false;
+    s_test_wifi = true;
+    return true;
+}
+bool plat_test_liaison()
+{
+    if (kw::etat() != kw::ACTIF || kw::protocole() != cfg::KIWI) return false;
+    s_test_liaison = true;
+    return true;
+}
+
+// correctif 5 : raisons des coupures WiFi (evenements de la pile WiFi, notes ici et ecrites par la tache reseau)
+static volatile uint8_t s_wifi_raison = 0;
+static volatile int8_t s_wifi_raison_rssi = 0;
+static volatile uint32_t s_wifi_evts = 0;        // coupures annoncees par la pile WiFi
+static volatile uint32_t s_wifi_ip_perdue = 0;   // adresse IP perdue (bail DHCP)
+static volatile uint32_t s_wifi_coupures = 0;    // pertes du WiFi en cours d'utilisation (moniteur)
+static void wifi_evenement(arduino_event_id_t ev, arduino_event_info_t info)
+{
+    if (ev == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
+        s_wifi_raison = info.wifi_sta_disconnected.reason;
+        s_wifi_raison_rssi = info.wifi_sta_disconnected.rssi;
+        s_wifi_evts = s_wifi_evts + 1;
+    } else if (ev == ARDUINO_EVENT_WIFI_STA_LOST_IP) {
+        s_wifi_ip_perdue = s_wifi_ip_perdue + 1;
+    }
+}
+static const char *raison_wifi(uint8_t r)
+{
+    switch (r) {
+    case 1: return "non precisee";
+    case 2: return "authentification expiree";
+    case 3: return "la box a deconnecte la carte";
+    case 4: return "inactivite (la box a oublie la carte)";
+    case 5: return "box pleine (trop d'appareils)";
+    case 6: case 7: return "trame refusee par la box (carte non reconnue)";
+    case 8: return "deconnexion demandee par la carte";
+    case 15: return "echange de cles trop long (mot de passe ?)";
+    case 16: return "renouvellement de cle trop long";
+    case 23: return "authentification 802.1X refusee";
+    case 34: return "trop de pertes de paquets";
+    case 200: return "plus de balise de la box (signal perdu ou canal change)";
+    case 201: return "box introuvable (eteinte, hors de portee, ou 5 GHz seulement)";
+    case 202: return "authentification refusee (mot de passe ?)";
+    case 203: return "association refusee";
+    case 204: return "echange de cles trop long";
+    case 205: return "echec de connexion";
+    default: return "autre";
+    }
+}
+
 static void wifi_suivre()
 {
-    static uint32_t t0 = 0;
-    static bool demarre = false;
+    static uint32_t t0 = 0, t_essai = 0, t_sans_client = 0, evts_vus = 0, ip_vues = 0;
+    static bool demarre = false, deja = false, enregistre = false;
+    static uint32_t t_test = 0;                       // correctif 6b : debut du test "WiFi coupe 30 s" (0 : pas de test)
     if (!demarre) {
         demarre = true;
         String ssid = s_prefs.getString("ssid", ""), pass = s_prefs.getString("pass", "");
-        if (!ssid.length()) { point_acces(); return; }
+        enregistre = ssid.length() > 0;
+        // correctif 5 : on dit si un reseau est enregistre (jamais son nom ni le mot de passe)
+        LOG.printf("[KIWI] WiFi : reseau enregistre : %s\n", enregistre ? "oui" : "non");
+        WiFi.persistent(false);                       // correctif 7 : la pile WiFi n'ecrit plus sa copie en NVS
+        WiFi.onEvent(wifi_evenement, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
+        WiFi.onEvent(wifi_evenement, ARDUINO_EVENT_WIFI_STA_LOST_IP);
+        if (!enregistre) { point_acces(); t_sans_client = millis(); return; }
         WiFi.mode(WIFI_STA);
         WiFi.setSleep(false);                         // latence plus faible pour le son
         WiFi.setHostname("kiwi-es3c28p");
+        WiFi.setAutoReconnect(true);
         WiFi.begin(ssid.c_str(), pass.c_str());
         snprintf(s_wifi_nom, sizeof s_wifi_nom, "%s", ssid.c_str());
         s_wifi = WIFI_CONNEXION;
         t0 = millis();
         return;
     }
-    if (s_wifi == WIFI_POINT_ACCES) return;
+    // correctif 5 : raison de chaque coupure dans le moniteur serie (au plus une ligne toutes les 5 s)
+    {
+        static uint32_t t_log = 0;
+        uint32_t e = s_wifi_evts;
+        if (e != evts_vus && (millis() - t_log > 5000 || !t_log)) {
+            t_log = millis() ? millis() : 1;
+            uint8_t r = s_wifi_raison;
+            LOG.printf("[KIWI] WiFi : coupure (raison %u : %s, signal %d dBm)%s\n", (unsigned)r, raison_wifi(r),
+                       (int)s_wifi_raison_rssi, e - evts_vus > 1 ? " (plusieurs)" : "");
+            evts_vus = e;
+        }
+        uint32_t ip = s_wifi_ip_perdue;
+        if (ip != ip_vues) { ip_vues = ip; LOG.println("[KIWI] WiFi : adresse IP perdue (la box n'a pas renouvele le bail)"); }
+    }
+    if (s_wifi == WIFI_POINT_ACCES) {
+        // correctif 5 : point d'acces de secours avec un reseau enregistre (box absente au demarrage, coupure de
+        // courant...) : si personne ne s'y connecte pendant 3 minutes, on redemarre pour reessayer la box.
+        // Jamais si quelqu'un est connecte au point d'acces (reglage du WiFi en cours).
+        if (enregistre) {
+            if (WiFi.softAPgetStationNum() > 0) t_sans_client = millis();
+            else if (millis() - t_sans_client > 180000) {
+                LOG.println("[KIWI] WiFi : point d'acces sans visiteur depuis 3 min, redemarrage pour reessayer la box");
+                delay(300);
+                ESP.restart();
+            }
+        }
+        return;
+    }
+    // correctif 6b : test "WiFi coupe 30 s" : deconnexion volontaire (la pile ne se reconnecte pas seule apres
+    // une deconnexion demandee), puis plus aucun essai pendant 30 s ; ensuite la reconnexion normale reprend
+    if (s_test_wifi) {
+        s_test_wifi = false;
+        if (s_wifi == WIFI_OK && deja && !t_test) {
+            t_test = millis() ? millis() : 1;
+            LOG.println("[KIWI] Test : WiFi coupe pendant 30 s (bouton du moniteur)");
+            WiFi.disconnect(false);
+        }
+    }
+    if (t_test && millis() - t_test >= 30000) {
+        t_test = 0;
+        t_essai = millis() - 20001;                   // essai tout de suite
+        LOG.println("[KIWI] Test : fin des 30 s, reconnexion automatique");
+    }
     if (WiFi.status() == WL_CONNECTED) {
         if (s_wifi != WIFI_OK) {
             s_wifi = WIFI_OK;
             snprintf(s_wifi_ip, sizeof s_wifi_ip, "%s", WiFi.localIP().toString().c_str());
-            configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
-            LOG.printf("[KIWI] WiFi connecte, portail http://%s/\n", s_wifi_ip);
+            if (!deja) configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
+            if (deja) LOG.printf("[KIWI] WiFi reconnecte apres %.0f s, portail http://%s/\n", (millis() - t0) / 1000.0, s_wifi_ip);
+            else LOG.printf("[KIWI] WiFi connecte, portail http://%s/\n", s_wifi_ip);
+            deja = true;
         }
     } else {
-        if (s_wifi == WIFI_OK) { s_wifi = WIFI_CONNEXION; t0 = millis(); }
-        if (millis() - t0 > 20000) point_acces();     // reseau introuvable : point d'acces de secours
+        if (s_wifi == WIFI_OK) {
+            s_wifi = WIFI_CONNEXION;
+            t0 = t_essai = millis();
+            s_wifi_coupures = s_wifi_coupures + 1;
+            LOG.println("[KIWI] WiFi perdu en cours d'utilisation : reconnexion automatique (pas de point d'acces)");
+        }
+        if (deja) {
+            // correctif 5 : la carte a deja ete connectee depuis le demarrage : on reessaie la box sans fin
+            // (la pile WiFi reessaie deja seule pour la plupart des raisons ; ceci couvre les autres)
+            if (!t_test && millis() - t_essai > 20000) {   // correctif 6b : pas pendant le test
+                t_essai = millis();
+                LOG.printf("[KIWI] WiFi : nouvel essai (sans WiFi depuis %.0f s)\n", (millis() - t0) / 1000.0);
+                WiFi.reconnect();
+            }
+        } else if (millis() - t0 > 20000) {
+            point_acces();                            // reseau introuvable au demarrage : point d'acces de secours
+            t_sans_client = millis();
+        }
     }
 }
 
@@ -618,6 +883,7 @@ public:
     void flush() override { }
 };
 static void tache_ft8(void *);
+static void charge_coeurs(int *c0, int *c1);
 static volatile bool s_fml_demande = false, s_fml_cours = false;
 static volatile uint32_t s_fml_relance = 0;        // echec : heure du nouvel essai prevu
 static int s_fml_essais = 0;
@@ -1108,6 +1374,9 @@ static int s_nb_canaux = 2;                     // KiwiSDR : SND + W/F ; OpenWeb
 static char s_origine[96];
 static uint32_t s_t_essai[2] = { 0, 0 };
 static const char *NOM_CANAL[2] = { "SND", "W/F" };
+static uint32_t s_t_ouv_snd = 0;                // correctif 5 : ouverture du canal son (surveillance de la liaison)
+static uint32_t s_t_muet = 0;                   // correctif 6b : test "liaison morte" : debut (0 : pas de test)
+static volatile uint32_t s_relances = 0;        // correctif 5 : reconnexions pour liaison morte (moniteur)
 
 static void connexions()
 {
@@ -1130,9 +1399,14 @@ static void connexions()
     if (!s_voulu || s_wifi != WIFI_OK) return;
     for (int c = 0; c < s_nb_canaux; c++) {
         if (s_ws[c].ouvert() || millis() - s_t_essai[c] < 5000) continue;
+        // correctif 7 : le waterfall seulement une fois le son ouvert. Avant : un recepteur injoignable coutait
+        // deux attentes de connexion par essai (son puis waterfall) et la tache reseau etait bloquee presque
+        // en permanence (page web muette). Le waterfall seul ne sert a rien sans le son.
+        if (c == 1 && !s_ws[0].ouvert()) continue;
         s_t_essai[c] = millis();
         if (s_ws[c].connecter(s_hote, s_port, s_chemin[c], s_origine, s_chiffre ? 1 : 0)) {
             LOG.printf("[KIWI] WebSocket %s ouvert\n", NOM_CANAL[c]);
+            if (c == 0) s_t_ouv_snd = millis() ? millis() : 1;   // correctif 5
             kw::ouvert(c);
         } else {
             LOG.printf("[KIWI] WebSocket %s : %s\n", NOM_CANAL[c], s_ws[c].erreur());
@@ -1146,8 +1420,48 @@ static void connexions()
     }
 }
 
+// correctif 5 : liaison morte. Le KiwiSDR envoie environ 6 paquets de son par seconde, sans arret (le squelch du
+// serveur est coupe). Si plus rien n'arrive pendant 8 s alors que la session est active et que le WiFi est la,
+// la liaison est morte sans avoir ete fermee (WiFi, box ou relais proxy.kiwisdr.com en panne) : la carte attendait
+// indefiniment. Nouvelle session au meme recepteur (frequence et mode renvoyes a l'ouverture). Une fois toutes
+// les 20 s au plus. KiwiSDR seulement (OpenWebRX garde son fonctionnement).
+static void surveiller_liaison()
+{
+    static uint32_t t_relance = 0, ouv_vue = 0, wf_ouv = 0, wf_prec = 0, t_wf = 0;
+    uint32_t son, t_son, wfr, ms = millis();
+    kw::diag_flux(&son, &t_son, &wfr);
+    if (wfr != wf_prec) { wf_prec = wfr; t_wf = ms; }             // derniere trame de waterfall recue
+    if (s_t_ouv_snd != ouv_vue) { ouv_vue = s_t_ouv_snd; wf_ouv = wfr; }   // nouvelle session : on recompte
+    if (kw::etat() != kw::ACTIF || kw::protocole() != cfg::KIWI || s_wifi != WIFI_OK || !s_ws[0].ouvert()) return;
+    if (t_relance && ms - t_relance < 20000) return;
+    const char *raison = nullptr;
+    uint32_t ref = t_son;
+    if (s_t_ouv_snd && (int32_t)(s_t_ouv_snd - ref) > 0) ref = s_t_ouv_snd;   // paquet d'une session precedente
+    if (ref && ms - ref >= 8000) raison = "aucun son depuis 8 s";
+    // waterfall : seulement s'il a deja marche pendant cette session (certains recepteurs n'en donnent pas a
+    // tous les auditeurs) et que plus rien n'arrive depuis 15 s alors que son canal est ouvert
+    else if (s_ws[1].ouvert() && !kw::sans_cascade() && wfr != wf_ouv && ms - t_wf >= 15000) raison = "waterfall arrete depuis 15 s";
+    if (!raison) return;
+    t_relance = ms;
+    s_relances = s_relances + 1;
+    if (s_t_muet) { s_t_muet = 0; LOG.println("[KIWI] Test : liaison morte detectee, fin du test"); }   // correctif 6b
+    LOG.printf("[KIWI] Liaison : %s (son : dernier paquet il y a %.1f s ; waterfall : derniere trame il y a %.1f s) -> reconnexion n%u au meme recepteur\n",
+               raison, ref ? (ms - ref) / 1000.0 : -1.0, (ms - t_wf) / 1000.0, (unsigned)s_relances);
+    kw::relancer(raison);
+}
+
 static void recevoir()
 {
+    // correctif 6b : test "liaison morte" : les messages du recepteur sont lus mais jetes (comme s'ils n'arrivaient
+    // plus) ; la surveillance doit relancer la session au bout de 8 s. Fin de securite au bout de 20 s.
+    if (s_test_liaison) {
+        s_test_liaison = false;
+        if (!s_t_muet && kw::etat() == kw::ACTIF) {
+            s_t_muet = millis() ? millis() : 1;
+            LOG.println("[KIWI] Test : liaison morte simulee (le recepteur est ignore jusqu'a la reconnexion)");
+        }
+    }
+    if (s_t_muet && millis() - s_t_muet > 20000) { s_t_muet = 0; LOG.println("[KIWI] Test : liaison morte non detectee en 20 s"); }
     for (int c = 0; c < 2; c++) {
         if (!s_ws[c].ouvert()) continue;
         for (int k = 0; k < 16; k++) {             // au plus 16 messages par tour
@@ -1155,6 +1469,7 @@ static void recevoir()
             size_t n;
             int r = s_ws[c].lire(&d, &n);
             if (r == 1) {
+                if (s_t_muet) continue;               // correctif 6b : test en cours, message jete
                 kw::recu(c, d, n);
             } else {
                 if (r < 0) {
@@ -1237,18 +1552,24 @@ static void tache_reseau(void *)
     bool web = false;
     char msg[192];
     for (;;) {
+        bn(BN_RESEAU, 1);                              // correctif 4 : boite noire
         wifi_suivre();
         if (!web && (s_wifi == WIFI_OK || s_wifi == WIFI_POINT_ACCES)) {
             portail_init(s_web);
             s_web.begin();
             web = true;
         }
+        bn(BN_RESEAU, 2);
         connexions();
+        bn(BN_RESEAU, 3);
         recevoir();
+        bn(BN_RESEAU, 4);
         kw::tic(millis());
+        surveiller_liaison();                          // correctif 5
         for (int c = 0; c < 2; c++)
             while (kw::sortant(c, msg, sizeof msg))
                 if (s_ws[c].ouvert()) s_ws[c].envoyer_texte(msg);
+        bn(BN_RESEAU, 5);
         fm_connexions();
         fm_recevoir();
         static uint32_t t_wf = 0;
@@ -1271,25 +1592,28 @@ static void tache_reseau(void *)
         static uint32_t t_mem = 0;
         if (millis() - t_mem > 30000) {                // diagnostic memoire toutes les 30 s
             t_mem = millis();
-            LOG.printf("[KIWI] Memoire interne libre %u o (plus grand bloc %u), PSRAM libre %u Ko\n",
+            int c0, c1;
+            charge_coeurs(&c0, &c1);                   // correctif 2
+            LOG.printf("[KIWI] Memoire interne libre %u o (plus grand bloc %u), PSRAM libre %u Ko, charge coeur 0 : %d %%, coeur 1 : %d %%\n",
                           (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
                           (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
-                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+                          (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024), c0, c1);
         }
         fm::tic(millis());
         for (int c = 0; c < 2; c++)
             while (fm::sortant(c, msg, sizeof msg))
                 if (s_wsfm[c].ouvert()) s_wsfm[c].envoyer_texte(msg);
+        bn(BN_RESEAU, 6);
         // FT8 et webradio : leur tache n'est creee qu'au premier usage (memoire interne gardee pour le HTTPS)
         static bool ft8_lance = false, wr_lance = false;
         if (!ft8_lance && f8::actif()) {
             ft8_lance = true;
             // pile en PSRAM : le decodage ne touche ni a la flash ni au WiFi
             // correctif 1 : les tableaux de la FFT ne sont plus sur la pile (src/ft8/monitor.c) ; 24 Ko laissent une large marge
-            // correctif 1 : priorite 0 (celle de la tache de repos IDLE0) : le calcul de plusieurs secondes
-            // partage le coeur 0 avec elle, le chien de garde (5 s) n'est plus declenche ; son, reseau et ecran restent prioritaires
-            if (xTaskCreatePinnedToCoreWithCaps(tache_ft8, "ft8", 24576, NULL, 0, NULL, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
-                xTaskCreatePinnedToCore(tache_ft8, "ft8", 16384, NULL, 0, NULL, 0);   // secours : memoire interne, 16 Ko suffisent
+            // correctif 2 : coeur 1 (le coeur 0 est pris par le son, le reseau et l'envoi a l'ecran ; le chien de garde
+            // ne surveille que le coeur 0), priorite 0 : le decodage prend le temps libre, sans jamais ralentir le reste
+            if (xTaskCreatePinnedToCoreWithCaps(tache_ft8, "ft8", 24576, NULL, 0, NULL, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+                xTaskCreatePinnedToCore(tache_ft8, "ft8", 16384, NULL, 0, NULL, 1);   // secours : memoire interne, 16 Ko suffisent
             LOG.println("[KIWI] FT8 : tache de decodage creee");
         }
         if (!wr_lance && (wr::actif() || wr::recherche_en_cours())) {
@@ -1339,13 +1663,16 @@ static void tache_reseau(void *)
                        (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
             xTaskCreatePinnedToCore(tache_fm_liste, "fmliste", 16384, NULL, 1, NULL, 1);
         }
+        bn(BN_RESEAU, 7);
         if (web) s_web.handleClient();
+        bn(BN_RESEAU, 6);
         if (s_liste_demande && !s_liste_cours && s_wifi == WIFI_OK) {
             s_liste_demande = false;
             s_liste_cours = true;
             s_t_liste = millis();
             xTaskCreatePinnedToCore(tache_liste, "liste", 16384, NULL, 1, NULL, 1);
         }
+        bn(BN_RESEAU, 8);
         vTaskDelay(1);
     }
 }
@@ -1353,23 +1680,183 @@ static void tache_reseau(void *)
 // FT8 : le decodage d'une periode (1 a 3 s de calcul) tourne a part, quand le coeur 0 n'a rien d'autre a faire
 static void tache_ft8(void *)
 {
-    UBaseType_t reste_min = 0;
+    uint32_t version = f8::version();
     for (;;) {
+        bn(BN_FT8, 2);                                 // correctif 4 : boite noire
         f8::tache_un_tour();
-        // diagnostic : pile jamais utilisee (octets), notee quand elle baisse
-        UBaseType_t reste = uxTaskGetStackHighWaterMark(NULL);
-        if (!reste_min || reste < reste_min) {
-            reste_min = reste;
-            LOG.printf("[KIWI] FT8 : pile restante %u octets (decodage %u ms)\n", (unsigned)reste, (unsigned)f8::duree_ms());
+        bn(BN_FT8, 1);
+        if (f8::version() != version) {                // une periode decodee : diagnostic (correctif 2)
+            version = f8::version();
+            f8::Mesures m = f8::mesures();
+            LOG.printf("[KIWI] FT8 : %d message(s) en %u ms (analyse %u, recherche %u, decodage %u ms, %d candidats), DT median %+.1f s, periodes sautees %u, pile restante %u octets\n",
+                          f8::derniers(), (unsigned)f8::duree_ms(), (unsigned)m.analyse_ms, (unsigned)m.recherche_ms, (unsigned)m.decodage_ms,
+                          m.candidats, m.dt10_median / 10.0f, (unsigned)m.sautees, (unsigned)uxTaskGetStackHighWaterMark(NULL));
         }
         vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
+
+// correctif 2 : charge de chaque coeur depuis la derniere mesure (temps passe hors des taches de repos IDLE0 / IDLE1)
+static void charge_coeurs(int *c0, int *c1)
+{
+    static uint32_t idle_prec[2] = { 0, 0 };
+    static uint64_t t_prec = 0;
+    *c0 = *c1 = -1;
+    UBaseType_t n = uxTaskGetNumberOfTasks() + 4;
+    TaskStatus_t *t = (TaskStatus_t *)malloc(n * sizeof(TaskStatus_t));
+    if (!t) return;
+    n = uxTaskGetSystemState(t, n, NULL);
+    uint64_t maintenant = esp_timer_get_time();
+    uint32_t idle[2] = { 0, 0 };
+    for (UBaseType_t i = 0; i < n; i++)
+        for (int c = 0; c < 2; c++)
+            if (t[i].xHandle == xTaskGetIdleTaskHandleForCore(c)) idle[c] = t[i].ulRunTimeCounter;
+    free(t);
+    if (t_prec) {
+        double duree = (double)(maintenant - t_prec);
+        if (duree > 0) {
+            int c[2];
+            for (int k = 0; k < 2; k++) {
+                double libre = (double)(uint32_t)(idle[k] - idle_prec[k]) / duree;
+                c[k] = (int)lround(100.0 * (1.0 - (libre > 1 ? 1 : libre)));
+            }
+            *c0 = c[0];
+            *c1 = c[1];
+        }
+    }
+    idle_prec[0] = idle[0];
+    idle_prec[1] = idle[1];
+    t_prec = maintenant;
+}
+
+
+// =========================================================================
+// correctif 4 : tache "moniteur" (coeur 1, priorite 2, 6 Ko, en PSRAM depuis le correctif 5) : une mesure par seconde, independante de
+// l'ecran et du reseau. Charge de chaque coeur (temps hors des taches de repos IDLE), tache la plus gourmande
+// de chaque coeur, memoire, pile la plus basse parmi nos taches. Une ligne dans le moniteur serie toutes
+// les 10 s. uxTaskGetSystemState ne dure que quelques dizaines de microsecondes (une trentaine de taches).
+// =========================================================================
+static PlatMoniteur s_mon[2];
+static volatile int s_mon_i = -1;
+bool plat_moniteur(PlatMoniteur *m)
+{
+    int i = s_mon_i;
+    if (i < 0) return false;
+    *m = s_mon[i];
+    return true;
+}
+
+static bool notre_tache(const char *n)
+{
+    static const char *const N[] = { "loopTask", "reseau", "ecran", "audio", "moteur", "ft8", "webradio", "geo", "statut",
+                                     "solaire", "vhfliste", "fmliste", "liste", "moniteur" };
+    for (const char *x : N) if (!strncmp(n, x, 16)) return true;   // 16 : longueur maxi d'un nom de tache
+    return false;
+}
+
+static void tache_moniteur(void *)
+{
+    const int NMAX = 48;
+    // tableau des taches en PSRAM (2,3 Ko de memoire interne gardes pour le WiFi et le HTTPS)
+    TaskStatus_t *st = (TaskStatus_t *)heap_caps_malloc(NMAX * sizeof(TaskStatus_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!st) st = (TaskStatus_t *)malloc(NMAX * sizeof(TaskStatus_t));
+    if (!st) { LOG.println("[KIWI] Moniteur : pas de memoire, arret"); vTaskDelete(NULL); return; }
+    static TaskHandle_t h_prec[NMAX];
+    static uint32_t rt_prec[NMAX];
+    static int n_prec = 0;
+    uint64_t t_prec = 0;
+    uint32_t t_journal = 0, son10 = 0, wf10 = 0, lig10 = 0, t10 = 0;
+    TickType_t reveil = xTaskGetTickCount();
+    for (;;) {
+        bn(BN_MONITEUR, 1);
+        UBaseType_t n = uxTaskGetSystemState(st, NMAX, NULL);
+        uint64_t maintenant = esp_timer_get_time();
+        PlatMoniteur m;
+        memset(&m, 0, sizeof m);
+        m.cpu[0] = m.cpu[1] = -1;
+        m.pile_min = 0xFFFFFFFF;
+        if (n && t_prec) {
+            double duree = (double)(maintenant - t_prec);
+            uint32_t idle[2] = { 0, 0 }, top[2] = { 0, 0 };
+            int itop[2] = { -1, -1 };
+            for (UBaseType_t i = 0; i < n; i++) {
+                uint32_t d = 0;
+                for (int k = 0; k < n_prec; k++)
+                    if (h_prec[k] == st[i].xHandle) { d = st[i].ulRunTimeCounter - rt_prec[k]; break; }
+                int c = (int)st[i].xCoreID;
+                bool est_idle = false;
+                for (int k = 0; k < 2; k++)
+                    if (st[i].xHandle == xTaskGetIdleTaskHandleForCore(k)) { idle[k] = d; est_idle = true; }
+                if (!est_idle && (c == 0 || c == 1) && d > top[c]) { top[c] = d; itop[c] = (int)i; }
+                if (notre_tache(st[i].pcTaskName) && st[i].usStackHighWaterMark < m.pile_min) {
+                    m.pile_min = st[i].usStackHighWaterMark;
+                    snprintf(m.pile_nom, sizeof m.pile_nom, "%.15s", st[i].pcTaskName);
+                }
+            }
+            if (duree > 0)
+                for (int k = 0; k < 2; k++) {
+                    double libre = idle[k] / duree;
+                    m.cpu[k] = (int)lround(100.0 * (1.0 - (libre > 1 ? 1 : libre)));
+                    if (itop[k] >= 0) {
+                        snprintf(m.tache[k], sizeof m.tache[k], "%.15s", st[itop[k]].pcTaskName);
+                        double p = top[k] / duree;
+                        m.tache_pct[k] = (int)lround(100.0 * (p > 1 ? 1 : p));
+                    }
+                }
+        }
+        if (m.pile_min == 0xFFFFFFFF) { m.pile_min = 0; m.pile_nom[0] = 0; }
+        n_prec = (int)n;
+        for (UBaseType_t i = 0; i < n; i++) { h_prec[i] = st[i].xHandle; rt_prec[i] = st[i].ulRunTimeCounter; }
+        t_prec = maintenant;
+        m.ram_libre = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        m.ram_bloc = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        m.psram_libre = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        m.ram_min = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);   // correctif 5
+        m.wifi_coupures = s_wifi_coupures;
+        m.relances = s_relances;
+        m.t_ms = millis();
+        static uint32_t numero = 0;
+        m.numero = ++numero;
+        int j = s_mon_i < 0 ? 0 : (s_mon_i ^ 1);
+        s_mon[j] = m;
+        s_mon_i = j;
+        // boite noire : la derniere mesure
+        uint32_t son, t_son, wfr;
+        kw::diag_flux(&son, &t_son, &wfr);
+        if (s_bn_ok) {
+            s_bn.t_mesure = m.t_ms;
+            s_bn.cpu[0] = (int8_t)m.cpu[0];
+            s_bn.cpu[1] = (int8_t)m.cpu[1];
+            memcpy(s_bn.tache, m.tache, sizeof s_bn.tache);
+            s_bn.ram_libre = m.ram_libre;
+            s_bn.son = son;
+            s_bn.wf = wfr;
+        }
+        // moniteur serie : une ligne toutes les 10 s
+        uint32_t lig = wf::compteur();
+        if (!t_journal) { t_journal = m.t_ms; son10 = son; wf10 = wfr; lig10 = lig; t10 = m.t_ms; }
+        else if (m.t_ms - t_journal >= 10000) {
+            float d = (m.t_ms - t10) / 1000.0f;
+            uint32_t age = t_son ? m.t_ms - t_son : 0;
+            LOG.printf("[KIWI] Moniteur : coeur 0 %d %% (%s %d %%), coeur 1 %d %% (%s %d %%), %.0f images/s, interne %u o (bloc %u), PSRAM %u Ko, "
+                       "pile mini %s %u o, interne mini %u o, WiFi %d dBm (coupures %u) | reconnexions %u | son %.1f paquets/s, dernier il y a %u ms, reserve %d ms, coupures %u%s | waterfall %.1f trames/s, %.1f lignes/s\n",
+                       m.cpu[0], m.tache[0], m.tache_pct[0], m.cpu[1], m.tache[1], m.tache_pct[1], ui::images_par_seconde(),
+                       (unsigned)m.ram_libre, (unsigned)m.ram_bloc, (unsigned)(m.psram_libre / 1024), m.pile_nom, (unsigned)m.pile_min,
+                       (unsigned)m.ram_min, plat_wifi_rssi(), (unsigned)m.wifi_coupures, (unsigned)m.relances, (son - son10) / d, (unsigned)age, aud::reserve_ms(), (unsigned)aud::coupures(),
+                       aud::silence() ? ", squelch ferme" : "", (wfr - wf10) / d, (lig - lig10) / d);
+            t_journal = m.t_ms; son10 = son; wf10 = wfr; lig10 = lig; t10 = m.t_ms;
+        }
+        bn(BN_MONITEUR, 2);
+        vTaskDelayUntil(&reveil, pdMS_TO_TICKS(1000));
     }
 }
 
 static void tache_moteur(void *)
 {
     for (;;) {
+        bn(BN_MOTEUR, 1);                              // correctif 4 : boite noire
         uint32_t attente = mot::etape(millis());
+        bn(BN_MOTEUR, 2);
         vTaskDelay(pdMS_TO_TICKS(attente ? attente : 1));
     }
 }
@@ -1388,7 +1875,9 @@ static void envoyer(const uint16_t *img) { tft.pushImage(0, 0, 320, 240, (uint16
 static void tache_ecran(void *)
 {
     for (;;) {
+        bn(BN_ECRAN, 1);                               // correctif 4 : boite noire
         xSemaphoreTake(s_sem_pret, portMAX_DELAY);
+        bn(BN_ECRAN, 2);
         envoyer(s_tampon[s_a_envoyer]);
         xSemaphoreGive(s_sem_libre);
         vTaskDelay(1);
@@ -1591,16 +2080,57 @@ bool plat_molette(int *crans, bool *appui)
     return true;
 }
 
+// correctif 7 : etat de la memoire des reglages (NVS, partition de 20 Ko) au demarrage. Si elle est presque pleine,
+// on efface l'ancienne copie de la configuration de la pile WiFi (espace "nvs.net80211") : depuis le correctif 7
+// la pile ne s'en sert plus (WiFi.persistent(false)) ; le reglage WiFi de la carte est dans l'espace "kiwi".
+// Appele avant le demarrage du WiFi.
+static void nvs_bilan()
+{
+    // La NVS garde toujours une page vide (126 places) pour se réorganiser : on ne peut pas y écrire.
+    // free_entries la compte (« 75 % » affiché le 18/12 alors qu'il restait 31 places) : on prend
+    // available_entries (places où l'on peut vraiment écrire).
+    nvs_stats_t st;
+    const size_t RESERVE = 126;
+    if (nvs_get_stats(NULL, &st) != ESP_OK || st.total_entries <= RESERVE) return;
+    size_t utiles = st.total_entries - RESERVE;
+    size_t libres = st.available_entries < utiles ? st.available_entries : utiles;
+    LOG.printf("[KIWI] Memoire des reglages : %u %% utilisee (%u places libres sur %u)\n",
+               (unsigned)(100 * (utiles - libres) / utiles), (unsigned)libres, (unsigned)utiles);
+    if (libres >= RESERVE) return;                     // au moins une page libre : rien à faire
+    // ancienne copie de la configuration WiFi par la pile (inutile : WiFi.persistent(false) ; le réseau de la
+    // carte est rangé dans l'espace "kiwi") ; ouverte d'abord en lecture pour ne pas créer l'espace s'il n'existe pas
+    nvs_handle_t h;
+    size_t n = 0;
+    if (nvs_open("nvs.net80211", NVS_READONLY, &h) != ESP_OK) return;
+    nvs_get_used_entry_count(h, &n);
+    nvs_close(h);
+    if (!n || nvs_open("nvs.net80211", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_erase_all(h) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
+    LOG.printf("[KIWI] Memoire des reglages presque pleine : ancienne copie WiFi de la pile effacee (%u places)\n", (unsigned)n);
+}
+
 void setup()
 {
+    // correctif 6 : port USB natif : tampon d'envoi de 2 Ko et attente limitee a 2 ms par essai (au plus ~40 ms par
+    // ligne si le PC ne lit pas, au lieu de 2 s par caractere). Port serie classique (UART) : inchange.
+#if ARDUINO_USB_CDC_ON_BOOT && ARDUINO_USB_MODE
+    Serial.setTxBufferSize(2048);
+#endif
     Serial.begin(115200);
+#if ARDUINO_USB_CDC_ON_BOOT
+    Serial.setTxTimeoutMs(2);
+#endif
+    LOG.init();
     delay(200);
     lire_raison();
     LOG.printf("\n[KIWI] Client KiwiSDR %s\n", KIWI_VERSION);
     LOG.printf("[KIWI] Demarrage : %s\n", s_raison);
+    bn_rapport();                                     // correctif 4 : ce que faisait chaque tache avant un plantage
     mbedtls_platform_set_calloc_free(tls_calloc, tls_free);   // avant toute connexion chiffree
 
     s_prefs.begin("kiwi", false);
+    nvs_bilan();                                      // correctif 7
     // Propagation du jour (NOAA) : "noaa" = 1 pendant la lecture. S'il vaut encore 1 ici, la carte a redemarre
     // en pleine lecture : on la coupe (3) au lieu de recommencer a chaque demarrage. 2 : coupee par l'utilisateur.
     {
@@ -1660,6 +2190,10 @@ void setup()
 
     xTaskCreatePinnedToCore(tache_reseau, "reseau", 16384, NULL, 3, NULL, 0);   // TLS (FM-DX en https)
     xTaskCreatePinnedToCore(tache_moteur, "moteur", 8192, NULL, 1, NULL, 1);
+    // correctif 4 (diagnostic) ; correctif 5 : pile en PSRAM (la tache n'ecrit jamais en flash), 6 Ko de memoire
+    // interne rendus au WiFi ; secours en memoire interne
+    if (xTaskCreatePinnedToCoreWithCaps(tache_moniteur, "moniteur", 6144, NULL, 2, NULL, 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+        xTaskCreatePinnedToCore(tache_moniteur, "moniteur", 6144, NULL, 2, NULL, 1);
     if (s_double) {
         s_sem_pret = xSemaphoreCreateBinary();
         s_sem_libre = xSemaphoreCreateBinary();
@@ -1673,10 +2207,25 @@ void setup()
 
 void loop()
 {
+    // correctif 2 : pendant le FT8, 10 images par seconde au plus : le dessin (coeur 1) et l'envoi a l'ecran (coeur 0)
+    // laissent du temps au decodage ; la liste FT8 ne change que toutes les 15 s
+    // correctif 5 : 15 images par seconde au plus le reste du temps. Mesure (moniteur) : sans limite, l'ecran tournait
+    // a 18-20 images/s, l'envoi SPI prenait 65 % du coeur 0 et le coeur 0 restait a 99 % : la tache de repos IDLE0
+    // ne tournait presque plus, et le chien de garde redemarre la carte si elle ne tourne pas pendant 5 s. A 15 images/s
+    // l'envoi prend environ 55 % et le coeur 0 garde du temps libre. Le waterfall n'avance que de 5 lignes par seconde :
+    // rien ne se voit a l'ecran.
+    {
+        static uint32_t t_img = 0;
+        uint32_t periode = f8::actif() ? 100 : 66;
+        uint32_t ecoule = millis() - t_img;
+        if (ecoule < periode) vTaskDelay(pdMS_TO_TICKS(periode - ecoule));
+        t_img = millis();
+    }
     if (s_etalonner) {
         s_etalonner = false;
         if (s_tactile_ok) etalonner();
     }
+    bn(BN_LOOP, 1);                                   // correctif 4 : boite noire
     int x = 0, y = 0;
     int x2 = 0, y2 = 0;
     int doigts = s_tactile_ok ? ft6336_touch_read2(&x, &y, &x2, &y2) : 0;
@@ -1684,14 +2233,18 @@ void loop()
     ui::toucher(doigts >= 1, x, y);
 
     gfx::fb = s_tampon[s_courant];
+    bn(BN_LOOP, 2);
+    if (s_bn_ok) s_bn.ecran = (uint8_t)ui::numero_ecran();
     ui::image(millis());
 
     if (s_double) {
+        bn(BN_LOOP, 3);
         xSemaphoreTake(s_sem_libre, portMAX_DELAY);
         s_a_envoyer = s_courant;
         xSemaphoreGive(s_sem_pret);
         s_courant ^= 1;
     } else {
+        bn(BN_LOOP, 4);
         envoyer(s_tampon[0]);
     }
 }

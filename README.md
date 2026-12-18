@@ -1,5 +1,77 @@
 # Client KiwiSDR autonome sur ESP32-S3 (carte ES3C28P)
 
+## Mise à jour du 18/12/2026 : v0.18.1-BETA, correctif 7 (version stable recommandée)
+
+La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c7**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés.
+
+Merci aux utilisateurs qui ont signalé les problèmes sur YouTube. Cette mise à jour corrige :
+
+| Problème constaté | Corrigé |
+|---|---|
+| La carte redémarre en lançant le FT8 (« Stack canary ») | ✅ |
+| Onglet FT8 qui ne répond pas sur l'écran de la carte | ✅ |
+| « Pas de SD » : bouton **Relire** ajouté (carte SD en FAT32) | ✅ |
+| Son qui disparaît par moments en mode « Audio compressé » | ✅ |
+| Waterfall et S-mètre figés, plus de son, alors que l'écran répond | ✅ la carte se reconnecte seule au récepteur |
+| Écran « Configure le WiFi » après une coupure de la box, sans retour | ✅ la carte se reconnecte seule à la box |
+| Démarrage très long (écran noir) ou coupures quand la carte est branchée à un PC | ✅ |
+| La reprise automatique revenait sans fin sur un récepteur hors ligne | ✅ |
+| Un récepteur injoignable bloquait la page web 10 s à chaque essai | ✅ |
+| Mémoire des réglages pleine : le récepteur choisi n'était plus retenu | ✅ favoris plus petits, et message si ça arrive |
+
+**Installer** : téléchargez le dépôt (bouton vert **Code** › **Download ZIP**), ouvrez `firmware/kiwi_console/kiwi_console.ino` dans Arduino IDE avec les réglages habituels (voir plus bas), puis **Téléverser**. Vos réglages et votre WiFi sont conservés. Dans le menu Outils, laissez « Erase All Flash Before Sketch Upload » sur **Disabled**.
+Sans compiler : le fichier `binaires/kiwi_console.ino.merged.bin` se flashe à l'adresse 0x0. Attention, il remet la carte à neuf : le WiFi et les réglages sont effacés, et il faudra ressaisir le WiFi par le point d'accès **KiwiSDR-ES3C28P** (mot de passe kiwisdr123, adresse 192.168.4.1).
+Déjà une copie du projet ? Le dossier `correctifs/` contient seulement les fichiers modifiés (`correctif_7_v0.18.1.zip`), à copier par-dessus (voir `correctifs/LISEZMOI.md`).
+
+**Nouveau, pour aider au diagnostic** : Menu › Réglages › « Moniteur (test) » (éteint à chaque démarrage) affiche en direct sur le waterfall l'état de la carte (processeur, mémoire, WiFi, son reçu). Si quelque chose ne va pas, une photo de l'écran avec ce moniteur, ou une copie du moniteur série d'Arduino IDE, permet de trouver la cause.
+
+Le détail technique de chaque correctif suit.
+
+> **v0.18.1-BETA, correctif 7 (18/12/2026)** : contient les correctifs 1 à 6b. Version affichée : **v0.18.1-BETA-c7**.
+> - **Écran « Correctifs installés »** : Menu › Réglages, toucher la ligne **Version** ; liste au doigt ou au bouton rotatif. Aussi dans la page web (onglet Réglages, « Correctifs installés »). Les textes sont dans `notes_version.h`.
+> - **Reprise automatique** : un récepteur qui vient d'échouer (injoignable, plein, refus) n'est plus repris pendant 10 minutes, ni par le bouton « le plus proche ».
+> - **Récepteur injoignable** : délai de connexion ramené de 10 à 5 s, et le waterfall n'est essayé qu'une fois le son ouvert (une seule attente par essai). La page web ne reste plus muette.
+> - **Mémoire des réglages (NVS) pleine** (le récepteur choisi n'était plus retenu) : les favoris et les récepteurs ajoutés à la main sont enregistrés à leur taille réelle (avant : toujours la place de 20 favoris, 4 000 octets, et de 12 récepteurs) ; les anciens enregistrements sont relus puis raccourcis une fois, sans perte. Un enregistrement raté est signalé (« Mémoire pleine : réglage non enregistré ») ; place réellement disponible au démarrage dans le moniteur série ; la pile WiFi n'y recopie plus sa configuration, et l'ancienne copie est effacée s'il reste moins d'une page libre (le WiFi de la carte est gardé à part).
+> - **Moniteur (test)** éteint à chaque démarrage : on l'allume quand on en a besoin.
+> - Guillemets « » remplacés par " sur l'écran (ils s'affichaient « ? »).
+> - Fichiers modifiés : `kiwi_console.ino`, `interface.cpp`, `portail.cpp`, `page_web.h`, `plateforme.h`, `reglages.h`, `serveurs.cpp`, `serveurs.h`, `ws_client.cpp`, `notes_version.h` (nouveau), `outils/simulateur/sim_main.cpp`.
+>
+> **v0.18.1-BETA, correctif 6b (17/12/2026)** : contient les correctifs 1 à 6.
+> - **Boutons de test** (seulement quand le moniteur est allumé) : Menu > Réglages, ligne « Moniteur (test) » : **« WiFi 30 s »** coupe le Wi-Fi de la carte pendant 30 s, puis la reconnexion automatique doit le rétablir seule ; **« Liaison »** fait ignorer le récepteur à la carte, comme une liaison morte : la carte doit se reconnecter au récepteur en une dizaine de secondes. Aussi dans la page web, onglet Réglages. Le moniteur série raconte chaque étape (`Test : …`).
+> - Fichiers modifiés : `kiwi_console.ino`, `interface.cpp`, `plateforme.h`, `page_web.h`, `reglages.h` (version affichée « v0.18.1-BETA-c6b »), `outils/simulateur/sim_main.cpp`.
+>
+> **v0.18.1-BETA, correctif 6 (17/12/2026)** : contient les correctifs 1 à 5.
+> - **Journal du moniteur série qui bloquait la carte** : avec le port USB natif (« USB CDC On Boot » activé), quand la carte est branchée à un PC dont le moniteur série est fermé, le pilote attendait jusqu'à 2 s par caractère écrit. Le démarrage pouvait attendre près d'une minute (écran noir), et la tâche réseau restait bloquée en écrivant le journal : son coupé, waterfall figé. Maintenant chaque ligne part d'un seul bloc, l'attente est limitée (au plus ~40 ms par ligne si personne ne lit) et les lignes de plusieurs tâches ne se mélangent plus. Sur chargeur (sans PC) ou avec le moniteur ouvert, rien ne change.
+> - Fichier modifié : `kiwi_console.ino`.
+>
+> **v0.18.1-BETA, correctif 5 – stabilité (17/12/2026)** : contient les correctifs 1 à 4.
+> - **Wi-Fi perdu en cours d'écoute** : la carte passait en point d'accès de secours au bout de 20 s et ne réessayait plus jamais la box (il fallait un RESET). Elle se reconnecte maintenant toute seule, sans limite. Le point d'accès ne sert plus qu'au démarrage, quand la box n'est pas trouvée ; avec un réseau enregistré, la carte redémarre pour réessayer la box si personne ne se connecte au point d'accès pendant 3 minutes.
+> - **Waterfall et S-mètre figés, plus de son** : la liaison avec le récepteur pouvait mourir sans être fermée (Wi-Fi, box ou relais `proxy.kiwisdr.com`) et la carte attendait indéfiniment. Si plus aucun son n'arrive pendant 8 s (ou plus aucun waterfall pendant 15 s), elle se reconnecte au même récepteur, même fréquence, même mode.
+> - **Écran limité à 15 images/s** (10 pendant le FT8) : le cœur 0 était à 99 %, la tâche de repos du processeur ne tournait presque plus, ce qui expose au redémarrage par le chien de garde.
+> - **Moniteur série** : raison de chaque coupure Wi-Fi (code donné par la box), perte d'adresse IP, « réseau enregistré : oui/non » au démarrage (jamais le nom ni le mot de passe), reconnexions au récepteur, mémoire interne la plus basse. Moniteur à l'écran : coupures Wi-Fi (« x1 ») et reconnexions (« rec 1 ») en orange, charge des cœurs sans couleur.
+> - Fichiers modifiés en plus du correctif 4 : `kiwi_console.ino`, `interface.cpp`, `kiwi.cpp`, `kiwi.h`, `plateforme.h`, `outils/simulateur/sim_main.cpp`.
+>
+> **v0.18.1-BETA, correctif 4 – diagnostic (17/12/2026)** : version de test, pour trouver la cause d'un blocage rare (waterfall et S-mètre figés, plus de son) et d'un redémarrage par le chien de garde. Contient aussi les correctifs 1 à 3. Rien ne change dans le fonctionnement de la radio.
+> - **Moniteur en surimpression** sur le bas du waterfall (Menu > Réglages > « Moniteur (test) », ou page web > Réglages). Éteint par défaut (depuis le correctif 7 : éteint à chaque démarrage). Trois lignes mises à jour chaque seconde, en vert (normal), orange (à surveiller) ou rouge (critique) : charge de chaque cœur et la tâche qui travaille le plus, images par seconde, temps depuis le démarrage ; mémoire interne (libre / plus grand bloc), PSRAM, pile la plus basse, WiFi ; paquets de son reçus par seconde, âge du dernier paquet, réserve audio, coupures, waterfall reçu et lignes ajoutées par seconde.
+> - **Moniteur série** : une ligne `[KIWI] Moniteur : …` toutes les 10 s, avec les mêmes valeurs.
+> - **Boîte noire** : après un plantage ou un chien de garde, le moniteur série affiche ce que faisait chaque tâche juste avant (`[KIWI] Boite noire : …`).
+> - Fichiers modifiés en plus du correctif 3 : `kiwi_console.ino`, `interface.cpp`, `interface.h`, `kiwi.cpp`, `kiwi.h`, `plateforme.h`, `portail.cpp`, `page_web.h`, `outils/simulateur/sim_main.cpp`.
+>
+> **v0.18.1-BETA, correctif 3 (17/12/2026)** : son compressé qui devenait silencieux (merci à l'utilisateur qui l'a signalé). Le correctif 3 contient aussi les correctifs 1 et 2.
+> - En mode « Audio compressé », le son devenait silencieux par moments en cours d'écoute, alors que le S-mètre et le waterfall restaient normaux.
+> - **Cause trouvée** : un paquet de son du KiwiSDR contient 2048 échantillons (1024 octets compressés). La carte n'en décodait que 2046 : le dernier octet de chaque paquet était sauté, et le décodage se décalait sans arrêt (environ toutes les 10 à 30 secondes, un silence). Corrigé : tout le paquet est décodé.
+> - **Protections en plus** : la carte surveille le son décodé (niveau continu, ou son soudain 6 fois plus faible alors que le S-mètre n'a pas bougé). En cas de décalage, elle demande au KiwiSDR de repartir de zéro (« SET reinit »), comme le site web officiel, et le son revient en une fraction de seconde. Second essai si besoin : compression coupée puis remise.
+> - Le bouton « Audio compressé » ne provoque plus ce décalage quand on le réactive pendant l'écoute.
+> - Moniteur série : `[KIWI] SND paquet=…` (taille du premier paquet), `[KIWI] SND sequence=…` si un paquet manque (recalage immédiat), `[KIWI] SND resynchro=…` à chaque recalage.
+> - Fichiers modifiés (correctifs 1 à 3) : `kiwi_console.ino`, `interface.cpp`, `page_web.h`, `plateforme.h`, `ft8.cpp`, `ft8.h`, `kiwi.cpp`, `garde_adpcm.h` (nouveau), `src/ft8/monitor.c`, `src/ft8/monitor.h`.
+>
+> **v0.18.1-BETA, correctif 2 (17/12/2026)** : FT8 plus rapide. Le correctif 2 contient aussi le correctif 1.
+> - Le décodage FT8 tourne sur le **cœur 1** du processeur, moins chargé que le cœur 0 (son, réseau, écran).
+> - Pendant le FT8, l'écran est limité à **10 images par seconde** : plus de temps de calcul pour le décodage.
+> - Pendant le FT8, le **réducteur de bruit, l'anti-sifflement et l'anti-parasites sont coupés** (ils déforment les signaux FT8) et remis en quittant.
+> - Moniteur série : durée de chaque étape du décodage, décalage DT médian, périodes sautées, et charge des deux cœurs toutes les 30 s.
+> - Fichiers modifiés (correctifs 1 et 2) : `kiwi_console.ino`, `interface.cpp`, `page_web.h`, `plateforme.h`, `ft8.cpp`, `ft8.h`, `src/ft8/monitor.c`, `src/ft8/monitor.h`.
+>
 > **v0.18.1-BETA, correctif 1 (17/12/2026)** : FT8 et carte SD (merci à PY6/F5SSB pour son retour détaillé). Le numéro de version ne change pas ; les fichiers modifiés portent la mention « CORRECTIF 1 » en tête.
 > - **FT8 : la carte redémarrait** quelques secondes après l'activation du décodeur (« Stack canary watchpoint triggered (ft8) » dans le moniteur série). Le calcul du FT8 avait besoin de plus de mémoire de travail que la place réservée à sa tâche. Il utilise maintenant la grande mémoire de la carte (PSRAM). Résultats du décodage identiques (31 enregistrements de test, 285 messages).
 > - **FT8 : onglet de l'écran de la carte** : l'onglet FT8 des Décodeurs ne réagissait pas, au doigt comme au bouton rotatif (seule la page web permettait de lancer le FT8). Corrigé.
@@ -447,7 +519,7 @@ Menu › Radio FM › **Webradios** (ou la tuile « Radio FM » quand une webrad
 
 ## 7. Le portail web
 
-Depuis un téléphone ou un PC sur le même réseau, ouvre l'adresse affichée dans **Menu › WiFi** (par exemple `http://192.168.1.145/`). C'est **la même radio que sur l'écran de la carte**, et les deux restent synchronisés : ce que tu changes d'un côté apparaît de l'autre. Le son reste sur le haut-parleur de la carte. Le numéro de version est affiché en haut à droite.
+Depuis un téléphone ou un PC sur le même réseau, ouvre l'adresse affichée dans **Menu › WiFi** (par exemple `http://192.168.1.50/`). C'est **la même radio que sur l'écran de la carte**, et les deux restent synchronisés : ce que tu changes d'un côté apparaît de l'autre. Le son reste sur le haut-parleur de la carte. Le numéro de version est affiché en haut à droite.
 
 | Onglet | Contenu |
 |---|---|
@@ -558,6 +630,9 @@ Il affiche aussi les commandes que la carte enverrait au KiwiSDR, et ce que déc
 | Le réseau WiFi n'est pas trouvé | au bout de 20 s, la carte repasse en point d'accès **KiwiSDR-ES3C28P** pour qu'on la reconfigure |
 | Session coupée au bout d'un moment | beaucoup de KiwiSDR publics limitent la durée d'une session (souvent autour de 30 min) : reconnecte-toi |
 | Tactile décalé | Réglages › Étalonner l'écran |
+| Le son disparaît en cours d'écoute (S-mètre normal), audio compressé | installer le correctif 3 ; en attendant, décocher « Audio compressé » |
+| Waterfall et S-mètre figés, plus de son, ou écran « Configure le WiFi » après une coupure | installer le correctif 5 (reconnexion automatique) ; en attendant, bouton RESET |
+| Démarrage très long (écran noir), coupures quand la carte est branchée au PC moniteur fermé | installer le correctif 6 ; en attendant, alimenter la carte par un chargeur ou garder le moniteur série ouvert |
 | « Pas de SD » | insérer la carte **éteinte**, ou toucher **Relire** (Réglages › Carte SD) ; la carte doit être en **FAT32** (32 Go au plus conseillé, l'exFAT n'est pas lu). Le bouton **Formater** la met en FAT32 mais efface tout |
 | La carte redémarre quand le FT8 décode | installer le correctif 1 de la v0.18.1 (voir en haut de ce document) |
 | Erreur de compilation `src/ft8/…` introuvable | le dossier `src` doit être dans `firmware/kiwi_console/src` (à côté de `kiwi_console.ino`) |

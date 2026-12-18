@@ -4,7 +4,7 @@
 KiwiTraducteur - traduction en français de ce que reçoit le client KiwiSDR (carte ES3C28P)
 
 Lancé depuis l'onglet « Traduction » de la page web de la carte (lien kiwitrad://),
-ou à la main :  python kiwi_traducteur.py --carte 192.168.1.145
+ou à la main :  python kiwi_traducteur.py --carte 192.168.1.50
 
 Fonctionnement :
   1. le son est lu sur la carte (http://<carte>/api/son), déjà traité par le KiwiSDR
@@ -708,7 +708,7 @@ class Appli:
             self.v_carte.set(carte)
         self.carte = self.v_carte.get().strip()
         if not self.carte:
-            self.statut("Entre l'adresse de la carte (Menu › WiFi sur la carte), par ex. 192.168.1.145")
+            self.statut("Entre l'adresse de la carte (Menu › WiFi sur la carte), par ex. 192.168.1.50")
             return
         self.options()
         self.ecoute.vider()

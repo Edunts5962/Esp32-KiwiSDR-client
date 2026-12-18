@@ -1,3 +1,6 @@
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : diag_flux() pour le moniteur (paquets de son, trames de waterfall).
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : relancer() (liaison morte : nouvelle session au meme recepteur).
+//
 // kiwi.h - client du protocole KiwiSDR (WebSocket), sans dependance materielle
 //
 // Deux connexions WebSocket vers le meme recepteur, avec le meme horodatage :
@@ -87,6 +90,11 @@ bool sans_cascade();                       // le recepteur n'envoie pas de water
 int canal_rx();
 int canaux_cascade();
 void diag_cascade(uint32_t *trames, uint32_t *taille, uint32_t *autres, uint8_t *debut8);   // diagnostic (remet a zero)
+// correctif 4 (moniteur) : totaux depuis le demarrage (jamais remis a zero) et heure du dernier paquet de son
+void diag_flux(uint32_t *paquets_son, uint32_t *t_dernier_son_ms, uint32_t *trames_cascade);
+// correctif 5 : liaison morte (plus rien ne vient) : nouvelle session au meme recepteur, meme frequence et meme mode
+// (renvoyes automatiquement quand la session est prete). Appele par la tache reseau. false si rien a relancer.
+bool relancer(const char *raison);
 
 // recherche dans la base EiBi du recepteur connecte (emissions a l'antenne en ce moment).
 // Le recepteur est interroge par tranches de frequences ; les resultats arrivent au fur et a mesure.

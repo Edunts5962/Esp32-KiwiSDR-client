@@ -1,6 +1,7 @@
 // ft8.h - decodeur FT8 embarque (reception seulement), sur la bibliotheque ft8_lib (Karlis Goba, licence MIT).
 // Le son du recepteur (USB, 200 a 3000 Hz) est range par periodes de 15 s calees sur l'heure UTC (NTP) ;
-// a la fin de chaque periode, une tache a part la decode (1 a 3 s sur l'ESP32-S3) pendant que la suivante s'enregistre.
+// a la fin de chaque periode, une tache a part la decode pendant que la suivante s'enregistre.
+// CORRECTIF 2 (17/12/2026, v0.18.1-BETA) : mesures du decodage (f8::mesures) pour le moniteur serie.
 #pragma once
 #include <stdint.h>
 
@@ -36,6 +37,14 @@ int secondes_avant();                        // avant la fin de la periode en co
 int derniers();                              // messages decodes dans la derniere periode
 uint32_t duree_ms();                         // temps du dernier decodage
 bool heure_ok();
+// correctif 2 : mesures du dernier decodage (moniteur serie)
+struct Mesures {
+    uint32_t analyse_ms, recherche_ms, decodage_ms;   // FFT du son, recherche des candidats, decodage LDPC
+    int candidats;                                    // candidats examines
+    int dt10_median;                                  // decalage median des messages (dixiemes de s), 0 si aucun
+    uint32_t sautees;                                 // periodes non decodees (decodage precedent pas fini)
+};
+Mesures mesures();
 
 // coeur, utilise aussi par le banc d'essai : decode 15 s de son a 12 kHz
 int decoder(const int16_t *x, int n, uint32_t periode, Message *sortie, int max);

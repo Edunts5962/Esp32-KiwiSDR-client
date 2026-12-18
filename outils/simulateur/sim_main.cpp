@@ -1,3 +1,8 @@
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : plat_moniteur() factice (moniteur en surimpression).
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : champs ajoutes (coupures WiFi, reconnexions, memoire mini).
+// CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : plat_test_wifi(), plat_test_liaison() factices.
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : plat_nvs_echecs() factice.
+//
 // sim_main.cpp - simulateur PC du client KiwiSDR (meme code que la carte pour
 // le protocole, l'audio, le waterfall, les decodeurs et les ecrans).
 //
@@ -49,6 +54,7 @@ bool plat_nvs_lire(const char *k, void *b, size_t n)
 }
 void plat_nvs_ecrire(const char *k, const void *b, size_t n)
 {
+    if (!n) { g_nvs.erase(k); return; }      // comme la carte (correctif 7) : taille 0 = cle effacee
     g_nvs[k] = std::vector<uint8_t>((const uint8_t *)b, (const uint8_t *)b + n);
 }
 size_t plat_nvs_taille(const char *k) { auto it = g_nvs.find(k); return it == g_nvs.end() ? 0 : it->second.size(); }
@@ -65,6 +71,27 @@ bool plat_sd() { return true; }
 const char *plat_sd_etat() { return "29,6 Go libres sur 31,9 Go"; }
 bool plat_sd_formater() { return true; }
 bool plat_sd_relire() { return true; }
+// correctif 7 : enregistrements rates (le simulateur n'en rate jamais)
+uint32_t g_nvs_echecs = 0;
+uint32_t plat_nvs_echecs() { return g_nvs_echecs; }
+// correctif 6b : boutons de test (le simulateur n'a ni WiFi ni sockets : on note l'appel)
+int g_tests_wifi = 0, g_tests_liaison = 0;
+bool plat_test_wifi() { g_tests_wifi++; printf("[SIM] test WiFi demande\n"); return true; }
+bool plat_test_liaison() { g_tests_liaison++; printf("[SIM] test liaison demande\n"); return true; }
+// correctif 4 : mesures factices du moniteur (la carte les prend dans FreeRTOS)
+bool plat_moniteur(PlatMoniteur *m)
+{
+    *m = PlatMoniteur{};
+    m->numero = plat_ms() / 1000;
+    m->t_ms = plat_ms();
+    m->cpu[0] = 97; m->cpu[1] = 88;
+    snprintf(m->tache[0], sizeof m->tache[0], "ecran"); m->tache_pct[0] = 61;
+    snprintf(m->tache[1], sizeof m->tache[1], "loopTask"); m->tache_pct[1] = 80;
+    m->ram_libre = 79428; m->ram_bloc = 31732; m->psram_libre = 4935000;
+    snprintf(m->pile_nom, sizeof m->pile_nom, "audio"); m->pile_min = 1520;
+    m->ram_min = 46000; m->wifi_coupures = 1; m->relances = 2;
+    return true;
+}
 bool plat_fichier_ouvrir(const char *c) { g_nom_fichier = c; g_fichier.clear(); return true; }
 bool plat_fichier_ecrire(const void *d, size_t n) { g_fichier.insert(g_fichier.end(), (const uint8_t *)d, (const uint8_t *)d + n); return true; }
 bool plat_fichier_ecrire_a(size_t p, const void *d, size_t n) { if (p + n > g_fichier.size()) return false; memcpy(&g_fichier[p], d, n); return true; }
@@ -152,6 +179,8 @@ static uint8_t coder(Codeur &e, int s)
 
 static Codeur g_codeur;
 static uint32_t g_seq = 0;
+static bool g_restart = false;      // correctif 3 : "SET reinit" recu -> prochain paquet marque RESTART (0x20)
+double g_rms_sortie = 0;            // niveau du son joue pendant le dernier avancer() (essais)
 
 static void msg_kiwi(int canal, const char *t)
 {
@@ -162,7 +191,8 @@ static void msg_kiwi(int canal, const char *t)
 
 static void snd(const int16_t *s, int n, float rssi)
 {
-    std::vector<uint8_t> f = { 'S', 'N', 'D', 0x10 };
+    std::vector<uint8_t> f = { 'S', 'N', 'D', (uint8_t)(0x10 | (g_restart ? 0x20 : 0)) };
+    g_restart = false;
     for (int i = 0; i < 4; i++) f.push_back((g_seq >> (8 * i)) & 255);
     g_seq++;
     uint16_t sm = (uint16_t)((rssi + 127) * 10);
@@ -262,6 +292,8 @@ static void avancer(int ms_total, const std::vector<int16_t> *audio = nullptr, s
     // une image toutes les 33 ms ; le faux Kiwi envoie le son (blocs de 1024) et le waterfall
     static int t_wf = 0;
     static int16_t sortie[2 * 240];
+    double e2 = 0;
+    long ne = 0;
     for (int t = 0; t < ms_total; t += 33) {
         g_ms += 33;
         // ~400 echantillons a 12 kHz toutes les 33 ms
@@ -273,12 +305,19 @@ static void avancer(int ms_total, const std::vector<int16_t> *audio = nullptr, s
         }
         snd(bloc, 400, -79);
         if ((g_ms / 120) % 2 == 0) ligne_wf(t_wf++);
-        for (int k = 0; k < 6; k++) aud::lire_sortie(sortie, 240);         // 33 ms a 48 kHz
+        for (int k = 0; k < 6; k++) {                                      // 33 ms a 48 kHz
+            aud::lire_sortie(sortie, 240);
+            for (int i = 0; i < 240; i++) { e2 += (double)sortie[2 * i] * sortie[2 * i]; ne++; }
+        }
         kw::tic(g_ms);
         char m[192];
-        for (int c = 0; c < 2; c++) while (kw::sortant(c, m, sizeof m)) printf("[%s] %s\n", c ? "W/F" : "SND", m);
+        for (int c = 0; c < 2; c++) while (kw::sortant(c, m, sizeof m)) {
+            printf("[%s] %s\n", c ? "W/F" : "SND", m);
+            if (c == 0 && !strcmp(m, "SET reinit")) { g_codeur = Codeur(); g_restart = true; }   // comme le KiwiSDR
+        }
         for (int k = 0; k < 3; k++) mot::etape(g_ms);
     }
+    g_rms_sortie = ne ? sqrt(e2 / ne) : 0;
 }
 
 static int g_anim = 0;

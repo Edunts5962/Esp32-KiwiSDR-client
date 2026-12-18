@@ -1,4 +1,8 @@
 // CORRECTIF 1 (17/12/2026, v0.18.1-BETA) : ajout de plat_sd_relire().
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : ajout de plat_moniteur() (mesures du moniteur en surimpression).
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : moniteur : coupures WiFi, reconnexions, memoire interne la plus basse.
+// CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : plat_test_wifi(), plat_test_liaison() (boutons de test du moniteur).
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : plat_nvs_echecs() (enregistrements rates, memoire des reglages pleine).
 //
 // plateforme.h - ce que le coeur du programme demande au materiel.
 // Implemente par kiwi_console.ino (carte ES3C28P) et par le simulateur PC
@@ -20,6 +24,7 @@ void plat_etalonner();                    // relance l'etalonnage du tactile
 
 bool plat_nvs_lire(const char *cle, void *buf, size_t n);
 void plat_nvs_ecrire(const char *cle, const void *buf, size_t n);
+uint32_t plat_nvs_echecs();      // correctif 7 : nombre d'enregistrements rates (memoire des reglages pleine)
 
 // ---- reseau ----
 enum { WIFI_AUCUN = 0, WIFI_CONNEXION, WIFI_OK, WIFI_POINT_ACCES };
@@ -62,3 +67,25 @@ bool plat_texte_ajouter(const char *chemin, const char *d, size_t n);   // ajout
 uint32_t plat_epoch();                    // heure UTC (secondes depuis 1970, heure reseau) ; 0 si inconnue
 uint64_t plat_epoch_ms();                 // la meme en millisecondes (FT8) ; 0 si inconnue
 void plat_horodatage(char *s, size_t n);  // "20261108-0612" (heure reseau) ou compteur
+
+// ---- correctif 4 : moniteur (diagnostic) ----
+// Mesures prises une fois par seconde par une petite tache de la carte (independante de l'ecran et du reseau).
+struct PlatMoniteur {
+    uint32_t numero;          // augmente a chaque mesure (s'il ne bouge plus, la tache de mesure est bloquee)
+    uint32_t t_ms;            // heure de la mesure (plat_ms)
+    int cpu[2];               // charge de chaque coeur sur la derniere seconde, en % (-1 : inconnue)
+    char tache[2][16];        // tache qui a le plus travaille sur chaque coeur
+    int tache_pct[2];         // ... et sa part du coeur, en %
+    uint32_t ram_libre;       // memoire interne libre (octets)
+    uint32_t ram_bloc;        // plus grand bloc d'un seul tenant (octets)
+    uint32_t psram_libre;     // PSRAM libre (octets)
+    char pile_nom[16];        // tache la plus proche d'un debordement de pile
+    uint32_t pile_min;        // ... ce qui lui reste (octets)
+    uint32_t ram_min;         // correctif 5 : memoire interne la plus basse depuis le demarrage
+    uint32_t wifi_coupures;   // correctif 5 : pertes du WiFi en cours d'utilisation
+    uint32_t relances;        // correctif 5 : reconnexions au KiwiSDR pour liaison morte
+};
+bool plat_moniteur(PlatMoniteur *m);   // copie la derniere mesure ; false si aucune
+// correctif 6b : tests a la demande (boutons du moniteur). Ne font que lever un drapeau : la tache reseau agit.
+bool plat_test_wifi();       // coupe le WiFi 30 s, puis la reconnexion automatique normale ; false si pas connecte
+bool plat_test_liaison();    // ignore tout ce qui vient du recepteur pendant 12 s (liaison morte) ; false si pas en ecoute

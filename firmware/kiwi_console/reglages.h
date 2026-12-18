@@ -1,8 +1,10 @@
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : KIWI_VERSION complete par le numero du correctif ("-c7") pour savoir quelle version tourne.
+//
 // reglages.h - reglages enregistres en memoire flash (NVS)
 #pragma once
 #include <stdint.h>
 
-#define KIWI_VERSION "v0.18.1-BETA"
+#define KIWI_VERSION "v0.18.1-BETA-c7"   // correctif 7 : le numero du correctif s'affiche (Reglages, page web, moniteur serie)
 
 namespace cfg {
 

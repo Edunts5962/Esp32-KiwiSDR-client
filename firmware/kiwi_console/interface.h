@@ -1,3 +1,5 @@
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : moniteur_actif(), numero_ecran(), nom_ecran() (moniteur, boite noire).
+//
 // interface.h - ecrans tactiles du client KiwiSDR (320 x 240)
 #pragma once
 #include <stdint.h>
@@ -32,6 +34,9 @@ bool favori(int i, double *khz, int *mode, char *nom, int nn, char *hote, int nh
 int nb_presets();
 const char *preset(int i, double *khz, int *mode);
 float images_par_seconde();
+bool moniteur_actif();                        // correctif 4 : moniteur en surimpression allume
+int numero_ecran();                           // correctif 4 : ecran affiche (boite noire)
+const char *nom_ecran(int n);                 // correctif 4 : son nom ("Radio", "Décodeurs"...)
 void scan_etat(int *sens, int *ecoute, int *reste_s, int *sensibilite);   // autoscan (sens 0 = arret)
 int scan_vitesse();                           // 1..4 pendant un scan, 0 sinon
 bool scan_liste(char *canal, int n);

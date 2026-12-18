@@ -1,3 +1,6 @@
+// CORRECTIF 2 (17/12/2026, v0.18.1-BETA) : mesures du decodage (temps de chaque etape, candidats,
+//   decalage DT median, periodes sautees) pour le moniteur serie. Le decodage lui-meme est inchange.
+//
 // ft8.cpp - voir ft8.h
 #include "ft8.h"
 #include "plateforme.h"
@@ -46,6 +49,8 @@ static volatile uint32_t s_version = 0;
 static volatile int s_derniers = 0;
 static volatile uint32_t s_duree = 0;
 static volatile bool s_effacer = false;
+static Mesures s_mes = {};             // correctif 2 : mesures du dernier decodage
+static volatile uint32_t s_sautees = 0;
 
 void init()
 {
@@ -64,6 +69,7 @@ uint32_t version() { return s_version; }
 void effacer() { s_effacer = true; }
 int derniers() { return s_derniers; }
 uint32_t duree_ms() { return s_duree; }
+Mesures mesures() { Mesures m = s_mes; m.sautees = s_sautees; return m; }
 bool heure_ok() { return plat_epoch_ms() != 0; }
 int secondes_avant()
 {
@@ -86,6 +92,7 @@ void traiter(const int16_t *s, int n, float fs)
     uint32_t p = (uint32_t)(t / 15000) * 15;
     if (p != s_periode) {
         // fin de periode : on la passe a la tache de decodage si elle est (presque) entiere
+        if (s_periode && s_complete && s_pos > 12 * FS && s_a_decoder >= 0) s_sautees = s_sautees + 1;   // decodage precedent pas fini
         if (s_periode && s_complete && s_pos > 12 * FS && s_a_decoder < 0) {
             s_n_decoder = s_pos;
             s_p_decoder = s_periode;
@@ -332,11 +339,14 @@ int decoder(const int16_t *x, int n, uint32_t periode, Message *sortie, int max)
     if (!cand) cand = (ftx_candidate_t *)plat_malloc_ps(MAX_CAND * sizeof(ftx_candidate_t));
     if (!vus) vus = (ftx_message_t *)plat_malloc_ps(MAX_DEC * sizeof(ftx_message_t));
     if (!bloc || !cand || !vus || mon.block_size > 2048) { monitor_free(&mon); return 0; }
+    uint32_t t0 = plat_ms();
     for (int p = 0; p + mon.block_size <= n; p += mon.block_size) {
         for (int i = 0; i < mon.block_size; i++) bloc[i] = x[p + i] / 32768.0f;
         monitor_process(&mon, bloc);
     }
+    uint32_t t1 = plat_ms();
     int nc = ftx_find_candidates(&mon.wf, MAX_CAND, cand, MIN_SCORE);
+    uint32_t t2 = plat_ms();
     int nv = 0, nout = 0;
     for (int i = 0; i < nc && nout < max && nv < MAX_DEC; i++) {
         ftx_message_t msg;
@@ -361,6 +371,18 @@ int decoder(const int16_t *x, int n, uint32_t periode, Message *sortie, int max)
     }
     monitor_free(&mon);
     ht_nettoyer(10);
+    // correctif 2 : mesures (temps de chaque etape, decalage median des messages)
+    s_mes.analyse_ms = t1 - t0;
+    s_mes.recherche_ms = t2 - t1;
+    s_mes.decodage_ms = plat_ms() - t2;
+    s_mes.candidats = nc;
+    {
+        int8_t d[MAX_DEC];
+        int k = 0;
+        for (int i = 0; i < nout && k < MAX_DEC; i++) d[k++] = sortie[i].dt10;
+        for (int i = 1; i < k; i++) { int8_t v = d[i]; int j = i - 1; while (j >= 0 && d[j] > v) { d[j + 1] = d[j]; j--; } d[j + 1] = v; }
+        s_mes.dt10_median = k ? d[k / 2] : 0;
+    }
     return nout;
 }
 

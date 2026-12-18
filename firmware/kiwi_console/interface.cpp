@@ -3,6 +3,20 @@
 //     onglets etaient acceptes, au doigt comme au bouton rotatif).
 //   - Reglages > Carte SD : bouton "Relire" quand la carte est absente (carte inseree apres
 //     le demarrage) ; commande "sdrelire" de la page web.
+// CORRECTIF 2 (17/12/2026, v0.18.1-BETA) : FT8 : reducteur de bruit, anti-sifflement et anti-parasites
+//   coupes pendant le decodage (ils deforment les signaux FT8), remis en quittant (ft8_tic).
+// CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : moniteur de diagnostic en surimpression sur le waterfall
+//   (charge des coeurs, memoire, pile, WiFi, son recu, reserve audio, waterfall, images/s), vert / orange /
+//   rouge ; ligne "Moniteur (test)" dans Reglages et commande "moniteur" de la page web. Eteint par defaut.
+// CORRECTIF 5 (17/12/2026, v0.18.1-BETA) : moniteur : charge des coeurs sans couleur (90-100 % est normal, l'ecran
+//   est redessine en continu), coupures WiFi et reconnexions au KiwiSDR affichees.
+// CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : boutons de test "WiFi 30 s" et "Liaison" sur la ligne "Moniteur (test)"
+//   (visibles seulement moniteur allume) et commandes "testwifi" / "testliaison" de la page web.
+// CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : ecran "Correctifs installes" (toucher la ligne "Version" des Reglages ;
+//   liste au doigt et au bouton rotatif, textes dans notes_version.h) ; reprise automatique : un recepteur qui
+//   vient d'echouer n'est plus repris pendant 10 min ; message si la memoire des reglages est pleine ;
+//   guillemets « » remplaces par " (absents des polices de l'ecran : ils s'affichaient "?") ; favoris enregistres
+//   a leur taille reelle (avant : toujours 20 cases, 4000 octets) ; moniteur eteint a chaque demarrage.
 //
 // interface.cpp - ecrans du client KiwiSDR
 //
@@ -18,6 +32,7 @@
 // Gestes : toucher = action ; glisser sur le waterfall = accorder ;
 // toucher le waterfall = aller sur ce signal ; appui long = action secondaire.
 #include "interface.h"
+#include "notes_version.h"   // correctif 7
 #include "gfx.h"
 #include "kiwi.h"
 #include "fm.h"
@@ -41,6 +56,7 @@
 #include "plateforme.h"
 #include <math.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -68,7 +84,7 @@ static const uint16_t NOIR    = rgb(5, 10, 20);
 static const uint16_t VERT_T  = rgb(74, 222, 128);
 
 // ============================ Ecrans ========================================
-enum { E_RADIO = 0, E_MENU, E_RECEPTEURS, E_FREQ, E_DECODEURS, E_REGLAGES, E_FAVORIS, E_WIFI, E_FM, E_FM_LISTE, E_CANAUX, E_FM_TROUVEES, E_QUOI, E_CARTE, E_WEBRADIO };
+enum { E_RADIO = 0, E_MENU, E_RECEPTEURS, E_FREQ, E_DECODEURS, E_REGLAGES, E_FAVORIS, E_WIFI, E_FM, E_FM_LISTE, E_CANAUX, E_FM_TROUVEES, E_QUOI, E_CARTE, E_WEBRADIO, E_NOTES };   // correctif 7 : E_NOTES (correctifs installes)
 static int ecran = E_RADIO;
 static uint32_t t_ms = 0;
 static uint32_t t_dec_web = 0;      // derniere demande du portail (decodeurs)
@@ -151,6 +167,9 @@ enum {
     B_NUIT = 548,                  // + 0..3
     B_CW_BANDEAU = 570, B_OPT_CWTXT, B_AUD_SEUIL,
     B_SD_RELIRE = 590,
+    B_OPT_MONITEUR = 591,          // correctif 4
+    B_TEST_WIFI = 592, B_TEST_LIAISON = 593,   // correctif 6b
+    B_NOTES_OUVRIR = 700, B_NOTE = 710,        // correctif 7 : ligne Version des Reglages ; + numero de correctif
     B_SAM_SEG = 576,               // + 0..3 (AM synchrone : arret, deux bandes, haute, basse)
     B_WR_STOP = 600, B_WR_FAV, B_WR_FM, B_WR_VOL, B_FM_WEB,
     B_WR_RAPIDE = 610,             // + 0..5
@@ -509,15 +528,21 @@ static int nfav = 0;
 
 static void fav_sauver()
 {
-    // pas de copie : les cases inutilisees sont remises a zero puis le tableau est ecrit tel quel
+    // correctif 7 : seuls les favoris existants sont ecrits (avant : toujours les 20 cases, 4000 octets, ce qui
+    // remplissait la memoire des reglages) ; 0 favori : la cle est effacee
     memset(&favs[nfav], 0, sizeof(Favori) * (MAX_FAV - nfav));
-    plat_nvs_ecrire("favoris2", favs, sizeof favs);
+    plat_nvs_ecrire("favoris2", favs, sizeof(Favori) * nfav);
 }
 
 static void fav_charger()
 {
     nfav = 0;
-    if (!plat_nvs_lire("favoris2", favs, sizeof favs)) {
+    memset(favs, 0, sizeof favs);
+    // correctif 7 : taille variable (nombre de favoris x 200 octets) ; l'ancien format (20 cases) se lit pareil
+    size_t n = plat_nvs_taille("favoris2");
+    bool lu = n && n % sizeof(Favori) == 0 && n <= sizeof favs && plat_nvs_lire("favoris2", favs, n);
+    bool ancien = lu && n == sizeof favs;
+    if (!lu) {
         memset(favs, 0, sizeof favs);
         // favoris des versions precedentes : repris une fois (OpenWebRX : le chemin etait range dans le mot de passe)
         FavoriV1 *a = (FavoriV1 *)plat_malloc_ps(sizeof(FavoriV1) * MAX_FAV);
@@ -540,6 +565,9 @@ static void fav_charger()
             favs[nfav].hote[63] = 0; favs[nfav].nom[47] = 0; favs[nfav].mdp[23] = 0; favs[nfav].chemin[47] = 0;
             nfav++;
         }
+    // correctif 7 : ancien format avec des cases vides : reecrit une fois au format court (en cas d'echec,
+    // l'ancien enregistrement reste intact)
+    if (ancien && nfav < MAX_FAV) fav_sauver();
 }
 
 static bool fav_existe()
@@ -1603,9 +1631,32 @@ static void squelch_tic()
 }
 
 // ---- reprise automatique : la connexion tombe pendant l'ecoute -> on se reconnecte, sinon un autre KiwiSDR proche ----
+// correctif 7 : recepteurs qui viennent d'echouer (injoignable, plein, refus) : ecartes 10 min par la reprise
+// automatique et par le bouton "le plus proche" (sinon la carte reprenait sans fin le meme recepteur hors ligne)
+static struct { char hote[64]; uint32_t t; } rp_echecs[6];
+static int rp_echec_i = 0;
+static void rp_noter_echec(const char *h)
+{
+    if (!h || !*h) return;
+    for (auto &x : rp_echecs) if (x.t && !strcmp(x.hote, h)) { x.t = t_ms ? t_ms : 1; return; }
+    snprintf(rp_echecs[rp_echec_i].hote, sizeof rp_echecs[0].hote, "%s", h);
+    rp_echecs[rp_echec_i].t = t_ms ? t_ms : 1;
+    rp_echec_i = (rp_echec_i + 1) % 6;
+}
+static bool rp_a_echoue(const char *h)
+{
+    for (auto &x : rp_echecs) if (x.t && t_ms - x.t < 600000 && !strcmp(x.hote, h)) return true;
+    return false;
+}
+
 static void reprise_tic()
 {
     kw::Etat e = kw::etat();
+    {   // correctif 7 : noter le recepteur qui vient d'echouer (une fois par echec)
+        static kw::Etat e_prec = kw::ARRET;
+        if (e != e_prec && (e == kw::PANNE || e == kw::REFUS || e == kw::OCCUPE)) rp_noter_echec(cfg::R.hote);
+        e_prec = e;
+    }
     if (e == kw::ACTIF) { rp_ecoutait = true; rp_essais = 0; rp_t = 0; return; }
     if (!opt.reprise || !rp_ecoutait) return;
     if (e == kw::ARRET) { rp_ecoutait = false; return; }                // arret demande
@@ -1623,7 +1674,8 @@ static void reprise_tic()
         uint16_t km = 0;
         float la = q_ctx.lat, lo = q_ctx.lon;
         if (la == 0 && lo == 0) { la = cfg::R.lat; lo = cfg::R.lon; }
-        const srv::Serveur *r = srv::plus_proche_libre(la, lo, &km, cfg::R.hote);
+        rp_noter_echec(cfg::R.hote);                    // correctif 7 : on le quitte parce qu'il a echoue
+        const srv::Serveur *r = srv::plus_proche_libre(la, lo, &km, cfg::R.hote, rp_a_echoue);
         if (r) {
             char m[96];
             snprintf(m, sizeof m, "Reprise sur %s", r->nom);
@@ -1930,7 +1982,7 @@ static void spectre_et_cascade()
         if (w == WIFI_POINT_ACCES) {
             texte(160, Y_WF + 4, "Configure le WiFi", POLICE_16, TXT, 255, CENTRE);
             char s[96];
-            snprintf(s, sizeof s, "Connecte-toi au réseau « %s »", plat_wifi_nom());
+            snprintf(s, sizeof s, "Connecte-toi au réseau \"%s\"", plat_wifi_nom());
             texte(160, Y_WF + 28, s, POLICE_11, TXT2, 255, CENTRE);
             snprintf(s, sizeof s, "mot de passe %s", plat_wifi_mdp());
             texte(160, Y_WF + 44, s, POLICE_11, TXT2, 255, CENTRE);
@@ -3418,7 +3470,7 @@ static void ecran_canaux()
         bool filtre = can_ici && owrx && n_can_total > 0;
         texte(160, 100, filtre ? "Ce récepteur ne capte aucun de ces canaux" : "Aucun canal", filtre ? POLICE_13 : POLICE_16, TXT, 255, CENTRE);
         texte(160, 122, filtre ? "Choisis un autre récepteur VHF/UHF," : "Aucun aérodrome à moins de 200 km du récepteur", POLICE_11, TXT2, 255, CENTRE);
-        if (filtre) texte(160, 137, "ou touche « Ici » pour voir toute la liste", POLICE_11, TXT2, 255, CENTRE);
+        if (filtre) texte(160, 137, "ou touche \"Ici\" pour voir toute la liste", POLICE_11, TXT2, 255, CENTRE);
     } else if (!owrx) {
         rect(0, 222, 320, 18, PAN, 235);
         texte(160, 224, "Pour écouter : Récepteurs > VHF/UHF", POLICE_11, AMBRE, 255, CENTRE);
@@ -5127,10 +5179,244 @@ static void suivre_web(bool oui)
 }
 bool suit_page_web() { return s_suivre_web; }
 
+
+// ============================ MONITEUR (correctif 4) =========================
+// Diagnostic : trois lignes en surimpression sur le bas du waterfall, recalculees une fois par seconde,
+// dessinees a chaque image (en dernier : elles restent a jour meme si le waterfall se fige).
+// Vert = normal, orange = a surveiller, rouge = critique.
+static bool s_moniteur = false;
+static void moniteur_regler(bool oui)
+{
+    s_moniteur = oui;          // correctif 7 : plus enregistre, le moniteur est eteint a chaque demarrage
+}
+bool moniteur_actif() { return s_moniteur; }
+// correctif 6b : tests a la demande (la plateforme leve un drapeau ; la tache reseau agit et ecrit dans le journal)
+static void test_wifi()
+{
+    message(plat_test_wifi() ? "Test : WiFi coupé 30 s" : "Test impossible : WiFi pas connecté");
+}
+static void test_liaison()
+{
+    message(plat_test_liaison() ? "Test : liaison coupée, reprise attendue" : "Test impossible : pas d'écoute KiwiSDR");
+}
+int numero_ecran() { return ecran; }
+const char *nom_ecran(int n)
+{
+    static const char *const N[] = { "Radio", "Menu", "Recepteurs", "Frequence", "Decodeurs", "Reglages", "Favoris", "WiFi",
+                                     "FM", "Liste FM", "Canaux", "FM trouvees", "Quoi ecouter", "Carte", "Webradio", "Correctifs" };
+    return n >= 0 && n < (int)(sizeof N / sizeof N[0]) ? N[n] : "?";
+}
+
+struct MonMorceau { char t[28]; uint16_t c; };
+static MonMorceau mon_l[3][8];
+static int mon_n[3] = { 0, 0, 0 };
+static uint32_t mon_t = 0;                     // derniere mise a jour des textes
+static uint32_t mon_son0 = 0, mon_wf0 = 0, mon_lig0 = 0, mon_t0 = 0;
+static float mon_son_s = -1, mon_wf_s = -1, mon_lig_s = -1;
+
+static uint16_t mon_couleur(int niveau) { return niveau >= 2 ? ROUGE : (niveau == 1 ? AMBRE : VERT); }
+static void mon_ajouter(int l, uint16_t c, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
+static void mon_ajouter(int l, uint16_t c, const char *fmt, ...)
+{
+    if (mon_n[l] >= 8) return;
+    MonMorceau &m = mon_l[l][mon_n[l]++];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m.t, sizeof m.t, fmt, ap);
+    va_end(ap);
+    m.c = c;
+}
+static void mon_ko(char *s, size_t n, uint32_t octets)       // 812o, 1,5Ko, 31Ko, 4,8Mo
+{
+    if (octets >= 1000000) snprintf(s, n, "%u,%uMo", (unsigned)(octets / 1048576), (unsigned)(octets % 1048576 * 10 / 1048576));
+    else if (octets >= 10240) snprintf(s, n, "%uKo", (unsigned)(octets / 1024));
+    else if (octets >= 1024) snprintf(s, n, "%u,%uKo", (unsigned)(octets / 1024), (unsigned)(octets % 1024 * 10 / 1024));
+    else snprintf(s, n, "%uo", (unsigned)octets);
+}
+
+static void moniteur_maj()
+{
+    for (int l = 0; l < 3; l++) mon_n[l] = 0;
+    // debits : paquets de son, trames de waterfall recues, lignes ajoutees au waterfall (par seconde)
+    uint32_t son, t_son, wfr;
+    kw::diag_flux(&son, &t_son, &wfr);
+    uint32_t lig = wf::compteur();
+    if (mon_t0 && t_ms > mon_t0) {
+        float d = (t_ms - mon_t0) / 1000.0f;
+        mon_son_s = (son - mon_son0) / d;
+        mon_wf_s = (wfr - mon_wf0) / d;
+        mon_lig_s = (lig - mon_lig0) / d;
+    }
+    mon_son0 = son; mon_wf0 = wfr; mon_lig0 = lig; mon_t0 = t_ms;
+
+    PlatMoniteur m;
+    bool ok = plat_moniteur(&m);
+    // ligne 1 : coeurs (et la tache qui travaille le plus), images par seconde, temps depuis le demarrage
+    if (!ok) mon_ajouter(0, AMBRE, "mesure en attente");
+    else if (t_ms - m.t_ms > 3000) mon_ajouter(0, ROUGE, "MESURE FIGEE %us", (unsigned)((t_ms - m.t_ms) / 1000));
+    else {
+        for (int c = 0; c < 2; c++) {
+            int p = m.cpu[c];
+            // correctif 5 : sans couleur (90-100 % est normal : l'ecran est redessine en continu) ; les vrais
+            // signes de surcharge sont les images/s, la reserve audio et la memoire
+            mon_ajouter(0, p < 0 ? TXT2 : TXT, "C%d %d%%", c, p);
+            if (m.tache[c][0]) mon_ajouter(0, TXT2, "%.8s %d ", m.tache[c], m.tache_pct[c]);
+        }
+    }
+    int ips = (int)(s_ips + 0.5f);
+    mon_ajouter(0, mon_couleur(ips < 2 ? 2 : (ips < 5 ? 1 : 0)), "%di/s", ips);
+    {
+        uint32_t s = t_ms / 1000;
+        mon_ajouter(0, TXT, " %u:%02u:%02u", (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+    }
+    // ligne 2 : memoire interne (libre / plus grand bloc), PSRAM, pile la plus basse, WiFi
+    if (ok) {
+        char a[12], b[12];
+        mon_ko(a, sizeof a, m.ram_libre);
+        mon_ko(b, sizeof b, m.ram_bloc);
+        int nl = m.ram_libre < 15000 ? 2 : (m.ram_libre < 30000 ? 1 : 0), nb = m.ram_bloc < 8000 ? 2 : (m.ram_bloc < 16000 ? 1 : 0);
+        mon_ajouter(1, mon_couleur(nl > nb ? nl : nb), "RAM %s/%s", a, b);   // libre / plus grand bloc
+        mon_ko(a, sizeof a, m.psram_libre);
+        mon_ajouter(1, mon_couleur(m.psram_libre < 300000 ? 2 : (m.psram_libre < 1000000 ? 1 : 0)), "PS %s", a);
+        if (m.pile_nom[0]) {
+            mon_ko(a, sizeof a, m.pile_min);
+            mon_ajouter(1, mon_couleur(m.pile_min < 300 ? 2 : (m.pile_min < 700 ? 1 : 0)), "pile %.8s %s", m.pile_nom, a);
+        }
+    }
+    {
+        int r = plat_wifi_rssi();
+        if (r) mon_ajouter(1, mon_couleur(r < -85 ? 2 : (r < -75 ? 1 : 0)), "WiFi %d", r);
+        else mon_ajouter(1, ROUGE, "WiFi ?");
+        if (ok && m.wifi_coupures) mon_ajouter(1, AMBRE, "x%u", (unsigned)m.wifi_coupures);   // correctif 5 : coupures WiFi
+    }
+    // ligne 3 : son (paquets recus par seconde, age du dernier, reserve, coupures), waterfall (trames, lignes)
+    bool kiwi_actif = kw::etat() == kw::ACTIF && !fm::actif() && !wr::actif();
+    if (kiwi_actif && mon_son_s >= 0) {
+        int ps = (int)lroundf(mon_son_s);
+        bool owrx = cfg::R.proto == cfg::OWRX;
+        mon_ajouter(2, mon_couleur(ps == 0 ? 2 : (!owrx && ps < 4 ? 1 : 0)), "SON %dp/s", ps);
+        uint32_t age = t_son ? t_ms - t_son : 99999;
+        mon_ajouter(2, mon_couleur(age > 1000 ? 2 : (age > 500 ? 1 : 0)), "dern %u,%us", (unsigned)(age / 1000), (unsigned)(age % 1000 / 100));
+    } else {
+        mon_ajouter(2, TXT2, "SON --");
+    }
+    {
+        int r = aud::reserve_ms();
+        mon_ajouter(2, mon_couleur(r <= 0 || r > 5000 ? 2 : (r < 100 ? 1 : 0)), "res %dms", r);
+        mon_ajouter(2, TXT2, "coup %u", (unsigned)aud::coupures());
+        if (ok && m.relances) mon_ajouter(2, AMBRE, "rec %u", (unsigned)m.relances);   // correctif 5 : reconnexions KiwiSDR
+        if (aud::silence()) mon_ajouter(2, AMBRE, "SQ");   // squelch ferme : le haut-parleur est coupe expres
+    }
+    if (kiwi_actif && !kw::sans_cascade() && mon_wf_s >= 0) {
+        int w = (int)lroundf(mon_wf_s), li = (int)lroundf(mon_lig_s);
+        mon_ajouter(2, mon_couleur(w == 0 ? 2 : (w < 2 ? 1 : 0)), "WF %d/s", w);
+        if (li < w - 1) mon_ajouter(2, mon_couleur(li == 0 ? 2 : 1), "lig %d/s", li);   // correctif 5 : seulement si des lignes se perdent
+    }
+}
+
+static void moniteur_dessin()
+{
+    if (!s_moniteur || ecran == E_REGLAGES || ecran == E_NOTES) return;   // correctif 7 : pas sur la liste des correctifs
+    if (!mon_t || t_ms - mon_t >= 1000) { mon_t = t_ms ? t_ms : 1; moniteur_maj(); }
+    const int y0 = Y_BAS - 39, h = 13;
+    rect(0, y0, 320, 39, rgb(0, 0, 0), 150);              // voile sombre : le waterfall reste visible derriere
+    for (int l = 0; l < 3; l++) {
+        int x = 3, y = y0 + l * h;
+        for (int k = 0; k < mon_n[l]; k++) {
+            const MonMorceau &m = mon_l[l][k];
+            texte(x + 1, y + 1, m.t, POLICE_11, rgb(0, 0, 0));   // ombre : lisible sur les couleurs vives
+            x += texte(x, y, m.t, POLICE_11, m.c) + 4;
+            if (x > 316) break;
+        }
+    }
+}
+
+
+// ============================ CORRECTIFS INSTALLES (correctif 7) ===========
+// Liste de notes_version.h, la plus recente en haut ; defile au doigt et au bouton rotatif.
+static float notes_dec = 0, notes_v = 0;
+static int notes_h[NB_NOTES_VERSION];          // hauteur de chaque carte (calculee une fois)
+
+// texte coupe aux espaces pour tenir dans l : renvoie le nombre de lignes (dessine si dessiner)
+static int notes_par(int x, int y, int l, const char *t, const PoliceAA &p, uint16_t c, int il, bool dessiner)
+{
+    char ligne[160];
+    int n = 0, k = 0;
+    ligne[0] = 0;
+    const char *m = t;
+    while (*m) {
+        while (*m == ' ') m++;
+        if (!*m) break;
+        const char *f = m;
+        while (*f && *f != ' ') f++;
+        int lm = (int)(f - m);
+        char essai[160];
+        if (k) snprintf(essai, sizeof essai, "%s %.*s", ligne, lm, m);
+        else snprintf(essai, sizeof essai, "%.*s", lm, m);
+        if (k && largeur_texte(essai, p) > l) {             // le mot passe a la ligne suivante
+            if (dessiner) texte(x, y + n * il, ligne, p, c);
+            n++;
+            snprintf(ligne, sizeof ligne, "%.*s", lm, m);
+        } else snprintf(ligne, sizeof ligne, "%s", essai);
+        k = (int)strlen(ligne);
+        m = f;
+    }
+    if (k) { if (dessiner) texte(x, y + n * il, ligne, p, c); n++; }
+    return n;
+}
+
+static int notes_carte(int i, int y, bool dessiner)    // dessine une carte ; renvoie sa hauteur
+{
+    const NoteVersion &nv = NOTES_VERSION[i];
+    int h = 8;
+    char t[24];
+    snprintf(t, sizeof t, "Correctif %s", nv.num);
+    if (dessiner) {
+        texte(12, y + h, t, POLICE_13, i == 0 ? VERT : CYAN);
+        texte(308, y + h + 1, nv.date, POLICE_11, TXT2, 255, DROITE);
+    }
+    h += 18;
+    h += 16 * notes_par(12, y + h, 296, nv.titre, POLICE_13, TXT, 16, dessiner);
+    h += 2;
+    h += 14 * notes_par(12, y + h, 296, nv.texte, POLICE_11, TXT2, 14, dessiner);
+    return h + 8;
+}
+
+static void ecran_notes()
+{
+    rect(0, 0, 320, 240, FOND);
+    entete("Correctifs", KIWI_VERSION, TXT2);
+    const int y0 = 30;
+    static bool mesure = false;
+    int total = 0;
+    for (int i = 0; i < NB_NOTES_VERSION; i++) {
+        if (!mesure) notes_h[i] = notes_carte(i, 0, false);
+        total += notes_h[i] + 4;
+    }
+    mesure = true;
+    int max_dec = total - (240 - y0) + 4;
+    if (max_dec < 0) max_dec = 0;
+    if (!tc_appui) { notes_dec += notes_v; notes_v *= 0.9f; if (fabsf(notes_v) < 0.2f) notes_v = 0; }
+    if (notes_dec < 0) notes_dec = 0;
+    if (notes_dec > max_dec) notes_dec = (float)max_dec;
+    decoupe(0, y0, 320, 240);
+    int y = y0 - (int)notes_dec;
+    for (int i = 0; i < NB_NOTES_VERSION; i++) {
+        int h = notes_h[i];
+        if (y < 240 && y + h > y0) {
+            rect_arrondi(4, y, 312, h, 6, PAN);
+            zone(4, y, 312, h, B_NOTE + i, Z_GLISSE);
+            notes_carte(i, y, true);
+        }
+        y += h + 4;
+    }
+    sans_decoupe();
+}
+
 // ============================ REGLAGES ======================================
 static const int R_ETALONNER = 0, R_VOLUME = 1, R_BP = 2, R_VITESSE = 3, R_LUMIERE = 4, R_AGC = 5, R_PALETTE = 6,
                  R_ETIQ = 7, R_ADPCM = 8, R_TAMPON = 9, R_AMPLI = 10, R_LIMITEUR = 11, R_SUIVRE = 12, R_SCAN = 13, R_MOLETTE = 14,
-                 R_SQUELCH = 15, R_SAM = 16, R_REPRISE = 17, R_VOX = 18, R_GRAVES = 19, R_AIGUS = 20, R_NUIT = 21, R_CWTXT = 22, R_SD = 23, R_INFO = 24, NB_R = 25;
+                 R_SQUELCH = 15, R_SAM = 16, R_REPRISE = 17, R_VOX = 18, R_GRAVES = 19, R_AIGUS = 20, R_NUIT = 21, R_CWTXT = 22, R_MONITEUR = 23, R_SD = 24, R_INFO = 25, NB_R = 26;   // correctif 4 : R_MONITEUR (NB_R reste < 26 + 1 : B_REG + 26 est pris)
 static uint32_t t_confirme = 0;     // confirmation (etalonnage, formatage) : 2e toucher dans les 3 s
 static int a_confirmer = -1;
 static float reg_dec = 0, reg_v = 0;
@@ -5145,7 +5431,7 @@ static void curseur(int x, int y, int l, float t, const char *val, int id)
     disque(x + l * t, y + 15, 7, TXT);
     texte(314, y + 8, val, POLICE_13, TXT, 255, DROITE);
     zone(x - 8, y, l + 16, H_REG - 4, id, Z_GLISSE);
-    static const int PAS[NB_R] = { 1, 50, 40, 1, 19, 1, 1, 1, 1, 27, 1, 1, 1, 1, 1, 1, 1, 1, 1, 8, 8, 1, 1, 1, 1 };   // un cran = un pas utile
+    static const int PAS[NB_R] = { 1, 50, 40, 1, 19, 1, 1, 1, 1, 27, 1, 1, 1, 1, 1, 1, 1, 1, 1, 8, 8, 1, 1, 1, 1, 1 };   // un cran = un pas utile
     int i = id - B_REG;
     reg_curseur(id, x, l, t, i >= 0 && i < NB_R ? PAS[i] : 40);
 }
@@ -5183,7 +5469,7 @@ static void ecran_reglages()
                                        "Ampli actif bas", "Limiteur de volume", "Suit la page web", "Sensibilité scan",
                                        "Bouton rotatif", "Squelch", "AM synchrone", "Reprise automatique", "Enregistrer à la voix",
                                        "Graves", "Aigus", "Mode nuit", "Texte morse (Radio)",
-                                       "Carte SD", "Version" };
+                                       "Moniteur (test)", "Carte SD", "Version" };
         texte(12, y + 8, N[i], POLICE_13, TXT);
         char v[40];
         int id = B_REG + i;
@@ -5222,6 +5508,13 @@ static void ecran_reglages()
         case R_AIGUS: snprintf(v, sizeof v, "%+d dB", opt2.aigus); curseur(140, y, 110, (opt2.aigus + 8) / 16.0f, v, id); break;
         case R_NUIT: { static const char *const S[4] = { "Arrêt", "1 min", "5 min", "15 min" }; segments(110, y, 202, S, 4, opt2.nuit, B_NUIT); break; }
         case R_CWTXT: texte(250, y + 8, "en CW", POLICE_11, TXT2, 255, DROITE); interrupteur(266, y, !opt2.sans_cw, B_OPT_CWTXT); break;
+        case R_MONITEUR:
+            if (s_moniteur) {                           // correctif 6b : boutons de test, seulement moniteur allume
+                bouton(126, y + 3, 64, 24, "WiFi 30 s", B_TEST_WIFI, 0, POLICE_11);
+                bouton(194, y + 3, 62, 24, "Liaison", B_TEST_LIAISON, 0, POLICE_11);
+            } else texte(250, y + 8, "diagnostic", POLICE_11, TXT2, 255, DROITE);
+            interrupteur(266, y, s_moniteur, B_OPT_MONITEUR);
+            break;
         case R_ETALONNER: {
             bool c = a_confirmer == R_ETALONNER && t_ms - t_confirme < 3000;
             bouton(204, y + 3, 108, 24, c ? "Confirmer ?" : "Lancer", id, c ? 2 : 0);
@@ -5238,7 +5531,10 @@ static void ecran_reglages()
             }
             break;
         }
-        case R_INFO: texte(308, y + 9, KIWI_VERSION " · ES3C28P", POLICE_13, CYAN, 255, DROITE); break;
+        case R_INFO:                                     // correctif 7 : toucher la ligne ouvre la liste des correctifs
+            texte(308, y + 9, KIWI_VERSION "  ›", POLICE_13, CYAN, 255, DROITE);
+            zone(4, y, 312, H_REG - 4, B_NOTES_OUVRIR, Z_GLISSE);
+            break;
         }
     }
     sans_decoupe();
@@ -5531,9 +5827,12 @@ static void glisse(const Zone &z, int x, int y, int dx, int dy)
     } else if (z.id >= B_LISTE && z.id < B_LISTE + 40) {
         liste_dec -= dy;
         liste_v = -(float)dy;
-    } else if (z.id == B_REG_LISTE) {
+    } else if (z.id == B_REG_LISTE || z.id == B_NOTES_OUVRIR) {   // correctif 7 : la ligne Version defile aussi
         reg_dec -= dy;
         reg_v = -(float)dy;
+    } else if (z.id >= B_NOTE && z.id < B_NOTE + NB_NOTES_VERSION) {   // correctif 7
+        notes_dec -= dy;
+        notes_v = -(float)dy;
     } else if ((z.id >= B_FAV_LIGNE && z.id < B_FAV_LIGNE + MAX_FAV) || (z.id >= B_PRESET && z.id < B_PRESET + NB_PRESETS)) {
         fav_dec -= dy;
         fav_v = -(float)dy;
@@ -5617,7 +5916,7 @@ static void action(const Zone &z, int x, int y)
             message("Liste VHF/UHF vide : ouvre Récepteurs");
             return;
         }
-        const srv::Serveur *r = srv::plus_proche_libre(cfg::R.lat, cfg::R.lon, &km, cfg::R.hote);
+        const srv::Serveur *r = srv::plus_proche_libre(cfg::R.lat, cfg::R.lon, &km, cfg::R.hote, rp_a_echoue);   // correctif 7
         if (!r) { message("Liste des récepteurs vide : ouvre Récepteurs"); return; }
         connecter(r->hote, r->port, "", r->nom);
         return;
@@ -5875,6 +6174,11 @@ static void action(const Zone &z, int x, int y)
     if (id >= B_SQUELCH && id < B_SQUELCH + 4) { regler_option("sq", id - B_SQUELCH); return; }
     if (id >= B_NUIT && id < B_NUIT + 4) { regler_option("nuit", id - B_NUIT); return; }
     if (id == B_OPT_CWTXT) { regler_option("cwtxt", opt2.sans_cw ? 1 : 0); return; }
+    if (id == B_OPT_MONITEUR) { moniteur_regler(!s_moniteur); return; }   // correctif 4
+    if (id == B_TEST_WIFI) { test_wifi(); return; }                      // correctif 6b
+    if (id == B_NOTES_OUVRIR) { notes_dec = 0; notes_v = 0; ouvrir(E_NOTES); return; }   // correctif 7
+    if (id >= B_NOTE && id < B_NOTE + NB_NOTES_VERSION) return;           // correctif 7 : une carte de la liste
+    if (id == B_TEST_LIAISON) { test_liaison(); return; }
     if (id == B_CW_BANDEAU) { ouvrir(E_DECODEURS); return; }
     if (id == B_SMETRE) { if (ecran == E_RADIO) sig_affiche = !sig_affiche; return; }
     if (id == B_OPT_SAM) { regler_option("sam", opt.sam ? 0 : 1); return; }
@@ -5965,6 +6269,30 @@ static bool cw_accrocher(double f_khz, double rayon_khz, bool annoncer)
     return true;
 }
 
+// correctif 2 : en FT8, le reducteur de bruit, l'anti-sifflement et l'anti-parasites deforment les signaux
+// (l'anti-sifflement peut effacer une station) : coupes tant que le FT8 decode, remis tels quels ensuite
+static void ft8_tic()
+{
+    static bool coupe = false;
+    static uint8_t nr = 0, notch = 0, nb = 0;
+    bool f = f8::actif();
+    if (f && !coupe) {
+        coupe = true;
+        nr = cfg::R.nr; notch = cfg::R.notch; nb = cfg::R.nb;
+        if (nr || notch || nb) {
+            cfg::R.nr = 0; cfg::R.notch = 0; cfg::R.nb = 0;
+            kw::regler_bruit();
+            message("FT8 : filtres audio coupés");
+        }
+    } else if (!f && coupe) {
+        coupe = false;
+        if (nr || notch || nb) {
+            cfg::R.nr = nr; cfg::R.notch = notch; cfg::R.nb = nb;
+            kw::regler_bruit();
+        }
+    }
+}
+
 // en CW, l'anti-sifflement effacerait la note du morse : coupe en CW, remis en quittant ce mode
 static void cw_tic()
 {
@@ -5991,6 +6319,7 @@ static float *nav_defil()                       // la valeur de defilement de l'
 {
     switch (ecran) {
     case E_REGLAGES: reg_v = 0; return &reg_dec;
+    case E_NOTES: notes_v = 0; return &notes_dec;          // correctif 7
     case E_FAVORIS: fav_v = 0; return &fav_dec;
     case E_RECEPTEURS: case E_FM_LISTE: case E_WEBRADIO: case E_CANAUX: case E_FM_TROUVEES: case E_QUOI: liste_v = 0; return &liste_dec;
     default: return nullptr;
@@ -6193,6 +6522,7 @@ static void molette_crans(int n)
     float inst = dt > 0 ? 1000.0f * abs(n) / dt : 50;
     mol_rythme = dt > 400 ? inst * 0.5f : mol_rythme * 0.6f + inst * 0.4f;
     if (ecran == E_CARTE) { carte_zoomer(n > 0 ? 1 : -1); return; }     // sur la carte : le bouton zoome
+    if (ecran == E_NOTES) { notes_v = 0; notes_dec += 40.0f * n; return; }   // correctif 7 : la liste des correctifs defile
     // ailleurs (et sur Radio / FM en mode "Boutons") : le cadre de selection, ou le curseur choisi
     if ((ecran != E_RADIO && ecran != E_FM) || mol_mode == MOL_BOUTONS) {
         if (nav_regle) { nav_regler(n); return; }
@@ -6616,6 +6946,9 @@ static void executer(char *o)
     }
     else if (!strcmp(o, "sq") || !strcmp(o, "sam") || !strcmp(o, "reprise") || !strcmp(o, "vox") || !strcmp(o, "nuit")
              || !strcmp(o, "graves") || !strcmp(o, "aigus") || !strcmp(o, "cwtxt")) regler_option(o, n);
+    else if (!strcmp(o, "moniteur")) moniteur_regler(n != 0);                       // correctif 4
+    else if (!strcmp(o, "testwifi")) { if (s_moniteur) test_wifi(); }               // correctif 6b
+    else if (!strcmp(o, "testliaison")) { if (s_moniteur) test_liaison(); }
     else if (!strcmp(o, "journalvide")) {
         jr_n = 0; jr_debut = 0;
         if (plat_sd()) { const char *h = "date;heure;frequence_khz;mode;duree_s;signal_max_dbm;recepteur;station\r\n"; plat_texte_ecrire(JOURNAL_CSV, h, strlen(h)); }
@@ -6766,6 +7099,7 @@ void init()
     if (!mk) mk = (kw::Marqueur *)plat_malloc_ps(sizeof(kw::Marqueur) * kw::MAX_MARQUEURS);
     fav_charger();
     { uint8_t v = 0; if (plat_nvs_lire("suivre_web", &v, 1)) s_suivre_web = v != 2; }
+    if (plat_nvs_taille("moniteur")) plat_nvs_ecrire("moniteur", nullptr, 0);   // correctif 7 : moniteur eteint au demarrage, ancienne cle effacee
     { uint8_t v = 0; if (plat_nvs_lire("gain_kiwi", &v, 1) && v >= 1 && v <= 3) aud::gain_kiwi(v - 1); }
     { uint8_t v = 0; if (plat_nvs_lire("scan_sens", &v, 1) && v >= 1 && v <= 3) sc_sensibilite = v - 1; }
     bp_am_init();
@@ -6829,10 +7163,16 @@ void image(uint32_t ms)
     mr_tic();
     squelch_tic();
     cw_tic();
+    ft8_tic();                                       // correctif 2
     wr_tic();
     sb_tic();
     if (t_opt3 && t_ms - t_opt3 > 2000) { t_opt3 = 0; opt3_sauver(); }
     reprise_tic();
+    {   // correctif 7 : memoire des reglages pleine : le dire (avant : reglage perdu en silence)
+        static uint32_t nvs_vus = 0;
+        uint32_t e = plat_nvs_echecs();
+        if (e != nvs_vus) { nvs_vus = e; message("Mémoire pleine : réglage non enregistré"); }
+    }
     mem_tic();
     journal_tic();
     signal_tic();
@@ -6862,6 +7202,7 @@ void image(uint32_t ms)
     case E_FREQ: ecran_freq(); break;
     case E_DECODEURS: ecran_decodeurs(); break;
     case E_REGLAGES: ecran_reglages(); break;
+    case E_NOTES: ecran_notes(); break;                    // correctif 7
     case E_FAVORIS: ecran_favoris(); break;
     case E_WIFI: ecran_wifi(); break;
     case E_FM: ecran_fm(); break;
@@ -6874,6 +7215,7 @@ void image(uint32_t ms)
     }
     bandeau();
     nav_dessin();
+    moniteur_dessin();                               // correctif 4 : en dernier, par-dessus tout
 fin_image:
     nav_apres_image();
     memcpy(zs_prec, zs, sizeof(Zone) * nz);

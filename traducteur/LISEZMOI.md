@@ -19,7 +19,7 @@ Pour tout retirer : `desinstaller.bat`, puis supprime le dossier.
 ## Utilisation
 
 - Page web de la carte › onglet **Traduction** › **Lancer le traducteur**. La première fois, le navigateur demande d'ouvrir « KiwiTraducteur » : coche « toujours autoriser ».
-- Ou à la main : `python kiwi_traducteur.py --carte 192.168.1.145`.
+- Ou à la main : `python kiwi_traducteur.py --carte 192.168.1.50`.
 - Le programme lit le son **sur la carte** (déjà nettoyé par le KiwiSDR) : il n'occupe pas de deuxième place sur le récepteur et suit tes changements de fréquence.
 
 | Réglage | Conseil |
@@ -53,6 +53,6 @@ Prérequis : `python -m pip install argostranslate`.
 
 ## Diagnostic
 
-- `python kiwi_traducteur.py --test-son --carte 192.168.1.145` affiche pendant 10 s le niveau du son reçu de la carte.
+- `python kiwi_traducteur.py --test-son --carte 192.168.1.50` affiche pendant 10 s le niveau du son reçu de la carte.
 - « Carte injoignable » : vérifie l'adresse (écran de la carte › Menu › WiFi) et que le PC est sur le même réseau.
 - La carte graphique n'est pas utilisée : relance `installer.bat` et réponds « o » à la question NVIDIA. Le programme repasse tout seul sur le processeur en cas de problème.
