@@ -1,3 +1,5 @@
+// CORRECTIF 8 (25/12/2026, v0.18.1-BETA) : FAX en haute resolution (FAX_HL points par ligne, FAX_HH lignes, en PSRAM)
+//   en plus de l'image de l'ecran (320 points) : pour la SD et le telechargement depuis la page web.
 // decodeurs.h - decodeurs embarques : morse (CW), telex radio (RTTY), fac-simile
 // meteo (FAX). Ils lisent le son brut du KiwiSDR (~12 kHz) dans la tache
 // "moteur" ; l'interface lit leurs resultats.
@@ -41,6 +43,12 @@ const int FAX_H = 480;
 const uint8_t *fax_ligne(int age);
 int fax_nb_lignes();
 void fax_decaler(int px);
+// correctif 8 : la meme image en haute resolution (0 ligne si la PSRAM manque : on garde alors l'image de l'ecran)
+const int FAX_HL = 1024;                    // points par ligne (l'ecran en garde 320)
+const int FAX_HH = 1600;                    // lignes gardees (plus de 13 min a 120 lignes/min)
+int fax_hd_lignes();                        // lignes disponibles
+uint32_t fax_hd_total();                    // lignes recues depuis "Nouvelle" (numero de la prochaine)
+bool fax_hd_copier(uint32_t num, uint8_t *dst);   // ligne numero num (decalage applique) ; false si plus gardee
 
 bool sauver(char *nom, int n);              // sur la SD : texte ou image BMP
 

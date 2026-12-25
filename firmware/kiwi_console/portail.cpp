@@ -1,4 +1,6 @@
 // CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : /api/reglages donne "moniteur" (moniteur de test allume).
+// CORRECTIF 8 (25/12/2026, v0.18.1-BETA) : /api/faxhd : image FAX en haute resolution, par paquets de 32 lignes
+//   (la page web assemble l'image, puis la telecharge en PNG ou l'imprime) ; petits paquets pour ne pas couper le son.
 // CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : /api/notes : liste des correctifs installes (notes_version.h).
 //
 // portail.cpp - interface web complete : la meme radio que sur l'ecran de la carte
@@ -973,6 +975,42 @@ static void api_fax()
     free(b);
 }
 
+// correctif 8 : /api/faxhd?de=N : en-tete de 16 octets (total u32, disponibles u16, largeur u16, nombre u16, 0 u16,
+// numero de la premiere ligne envoyee u32) puis "nombre" lignes de "largeur" octets (de = -1 : en-tete seul).
+// La premiere ligne envoyee peut etre apres N si les plus anciennes ont ete remplacees entre-temps.
+static void api_faxhd()
+{
+    const int PAQ = 32;
+    uint32_t total = dec::fax_hd_total();
+    int dispo = dec::fax_hd_lignes();
+    long de = W->hasArg("de") ? W->arg("de").toInt() : -1;
+    int nb = 0;
+    uint32_t premier = total - (uint32_t)(dispo > 0 ? dispo - 1 : 0);    // la plus ancienne peut etre en cours de remplacement
+    if (de >= 0 && (uint32_t)de < total) {
+        if ((uint32_t)de < premier) de = premier;
+        nb = (int)(total - (uint32_t)de);
+        if (nb > PAQ) nb = PAQ;
+    }
+    const size_t E = 16;
+    size_t taille = E + (size_t)nb * dec::FAX_HL;
+    uint8_t *b = (uint8_t *)plat_malloc_ps(taille);
+    if (!b) { W->send(503, "text/plain", "memoire"); return; }
+    memset(b, 0, E);
+    uint32_t prem = de > 0 ? (uint32_t)de : 0;
+    for (int k = 0; k < 4; k++) b[12 + k] = (prem >> (8 * k)) & 255;
+    for (int k = 0; k < 4; k++) b[k] = (total >> (8 * k)) & 255;
+    b[4] = dispo & 255; b[5] = dispo >> 8;
+    b[6] = dec::FAX_HL & 255; b[7] = dec::FAX_HL >> 8;
+    int ok = 0;
+    for (int i = 0; i < nb; i++) {
+        if (!dec::fax_hd_copier((uint32_t)de + i, b + E + (size_t)ok * dec::FAX_HL)) break;
+        ok++;
+    }
+    b[8] = ok & 255; b[9] = ok >> 8;
+    W->send_P(200, "application/octet-stream", (const char *)b, E + (size_t)ok * dec::FAX_HL);
+    free(b);
+}
+
 // ------------------------------------------------------------------ reglages et systeme
 // correctif 7 : liste des correctifs installes, pour l'onglet Reglages de la page web
 static void api_notes()
@@ -1157,6 +1195,7 @@ void portail_init(WebServer &s)
     s.on("/api/dec", HTTP_GET, api_dec);
     s.on("/api/webradio", HTTP_GET, api_webradio);
     s.on("/api/fax", HTTP_GET, api_fax);
+    s.on("/api/faxhd", HTTP_GET, api_faxhd);         // correctif 8
     s.on("/api/reglages", HTTP_GET, api_reglages);
     s.on("/api/notes", HTTP_GET, api_notes);          // correctif 7
     s.on("/api/son", HTTP_GET, api_son);

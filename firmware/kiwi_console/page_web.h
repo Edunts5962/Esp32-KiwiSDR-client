@@ -2,6 +2,8 @@
 //   (affiche seulement quand la carte est absente).
 // CORRECTIF 4 (17/12/2026, v0.18.1-BETA) : onglet Reglages, bouton "Moniteur (test) sur l'écran".
 // CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : boutons "Test : couper le WiFi 30 s" et "Test : liaison morte" (moniteur allume).
+// CORRECTIF 8 (25/12/2026, v0.18.1-BETA) : onglet Decodeurs, FAX : "Image en haute qualité" (lue par paquets sur
+//   /api/faxhd), puis "Télécharger (PNG)" et "Imprimer".
 // CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : onglet Reglages, liste depliable "Correctifs installes" (/api/notes).
 //
 // page_web.h - page unique du portail web (HTML + CSS + JavaScript)
@@ -170,6 +172,9 @@ table{width:100%;border-collapse:collapse}td{padding:6px;border-bottom:1px solid
   <div id="ft8z" style="display:none"><div class="row" id="ft8b"></div><div class="m" id="ft8e" style="margin:6px 0"></div>
    <div style="max-height:420px;overflow:auto"><table id="ft8t" style="width:100%;font-size:13px;border-collapse:collapse"></table></div></div>
   <pre id="dtxt"></pre><canvas id="fax" width="320" height="240" style="display:none;width:100%;background:#000;border-radius:8px"></canvas>
+  <div id="faxhdz" class="row" style="display:none;margin-top:8px"><button class="dg" onclick="faxhd()">Image en haute qualité</button><span id="faxhde" class="m"></span></div>
+  <div id="faxhdo" style="display:none;margin-top:8px"><canvas id="faxhdc" width="1024" height="1" style="width:100%;background:#fff;border-radius:8px"></canvas>
+   <div class="row" style="margin-top:6px"><button onclick="faxdl()">Télécharger (PNG)</button><button onclick="faxpr()">Imprimer</button></div></div>
   <div class="row" style="margin-top:8px"><button onclick="cmd('decclr')">Effacer / Nouvelle</button><button onclick="cmd('deccal')">Calage</button><button id="inv" onclick="cmd('decinv')">Inverser</button><button class="dg" onclick="cmd('decsave')">Sauver SD</button></div>
   <div class="m" style="margin-top:6px">CW : mode CW · RTTY : USB ou LSB · FAX : USB, 1,9 kHz sous la fréquence annoncée · FT8 : USB, sur les fréquences FT8 (décodage toutes les 15 s, heure Internet)</div></div>
 </section>
@@ -411,9 +416,23 @@ function decod(){if(T!=P('Décodeurs'))return;fetch('/api/dec').then(r=>r.json()
    $('ft8t').innerHTML=h}}
  $('i1').textContent=d.i1||'—';$('i2').textContent=d.i2||'—';$('cale').textContent=d.cale?'● Calé':'○ Cherche';$('cale').style.color=d.cale?'#22C55E':'';
  $('inv').style.display=d.mode==1?'':'none';$('inv').classList.toggle('on',!!d.inv);
- const fax=d.mode==2;$('dtxt').style.display=(fax||f8)?'none':'';$('fax').style.display=fax?'':'none';
+ const fax=d.mode==2;$('dtxt').style.display=(fax||f8)?'none':'';$('fax').style.display=fax?'':'none';$('faxhdz').style.display=fax?'':'none';if(!fax)$('faxhdo').style.display='none';
  if(!fax){const p=$('dtxt');p.textContent=d.texte;p.scrollTop=p.scrollHeight}else fetch('/api/fax').then(r=>r.arrayBuffer()).then(b=>{const u=new Uint8Array(b),n=u[0]|u[1]<<8,c=$('fax');if(!n)return;c.height=n;const x=c.getContext('2d'),im=x.createImageData(320,n);
   for(let i=0;i<320*n;i++){const g=u[2+i];im.data[i*4]=im.data[i*4+1]=im.data[i*4+2]=g;im.data[i*4+3]=255}x.putImageData(im,0,0)})})}
+async function faxhd(){const e=$('faxhde');if(faxhd.en)return;faxhd.en=1;e.textContent='Lecture…';
+ try{let r=await fetch('/api/faxhd?de=-1'),h=new DataView(await r.arrayBuffer());const tot=h.getUint32(0,true),dispo=h.getUint16(4,true),L=h.getUint16(6,true);
+  if(dispo<2){e.textContent='Pas encore d\'image : attendez quelques lignes.';faxhd.en=0;return}
+  const de=tot-(dispo-1),n=dispo-1,c=$('faxhdc');c.width=L;c.height=n;const x=c.getContext('2d'),im=x.createImageData(L,n);let y=0;
+  for(let i=3;i<im.data.length;i+=4){im.data[i-3]=im.data[i-2]=im.data[i-1]=255;im.data[i]=255}
+  while(y<n){r=await fetch('/api/faxhd?de='+(de+y));const b=await r.arrayBuffer(),dv=new DataView(b),k=dv.getUint16(8,true);if(!k)break;
+   const y0=dv.getUint32(12,true)-de;if(y0>=n)break;const u=new Uint8Array(b,16),m=Math.min(k,n-y0);
+   for(let i=0;i<m*L;i++){const g=u[i],o=(y0*L+i)*4;im.data[o]=im.data[o+1]=im.data[o+2]=g}
+   y=y0+m;e.textContent='Lecture… '+Math.round(100*y/n)+' %'}
+  x.putImageData(im,0,0);$('faxhdo').style.display='';e.textContent=y+' lignes · '+L+' points par ligne'}
+ catch(z){e.textContent='Échec : la carte ne répond pas.'}faxhd.en=0}
+function faxdl(){$('faxhdc').toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='fax_'+new Date().toISOString().slice(0,16).replace(/[-:T]/g,'')+'.png';document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10000)},'image/png')}
+function faxpr(){const w=window.open('');if(!w){toast('Autorisez les fenêtres de cette page pour imprimer');return}
+ w.document.write('<title>FAX</title><style>body{margin:0}img{width:100%}</style><img src="'+$('faxhdc').toDataURL('image/png')+'">');w.document.close();setTimeout(()=>w.print(),600)}
 function pvil(){const n=v('pville').trim();if(n.length<2)return;cmd('geoville '+n);toast('Recherche de '+n+'…');setTimeout(regl,2500)}
 function restaurer(){const f=$('resf').files[0];if(!f){toast('Choisis d\'abord le fichier de sauvegarde');return}const l=new FileReader();l.onload=()=>{if(String(l.result).indexOf('sauvegarde-kiwi-es3c28p')<0){$('rese').textContent='Ce fichier n\'est pas une sauvegarde de la carte.';return}
   if(!confirm('Remplacer les réglages et les favoris actuels par ceux de '+f.name+' ?'))return;

@@ -1,3 +1,6 @@
+// CORRECTIF 8 (25/12/2026, v0.18.1-BETA) : FAX : image aussi en haute resolution (1024 points par ligne, 1600 lignes,
+//   en PSRAM) pour la SD et la page web ; filtre un peu plus large (plus de details) ; la ligne orange ne bouge plus
+//   en FAX (le decodeur ecoute toujours a 1 900 Hz).
 // decodeurs.cpp - CW (filtre etroit qui suit la vitesse et la note, niveaux appris, anti-rebond), RTTY (2 filtres + UART),
 // FAX (demodulation FM 1500-2300 Hz, 120 lignes/min, IOC 576)
 #include "decodeurs.h"
@@ -447,7 +450,36 @@ static struct {
     float acc = 0;
     int nacc = 0, px = 0;
     uint8_t ligne[FAX_L];
+    float hacc = 0;             // correctif 8 : la meme ligne en haute resolution (ligne en cours : en PSRAM,
+    int hn = 0, hpx = 0;        // juste apres l'image, pour ne pas prendre 1 Ko de memoire interne)
 } fx;
+// correctif 8 : image haute resolution (PSRAM) ; s_faxh_total = numero de la prochaine ligne
+static uint8_t *s_faxh = nullptr;
+static uint8_t *s_faxh_l = nullptr;            // ligne en cours (FAX_HL octets apres l'image)
+static volatile uint32_t s_faxh_total = 0;
+int fax_hd_lignes() { return s_faxh ? (int)(s_faxh_total < (uint32_t)FAX_HH ? s_faxh_total : FAX_HH) : 0; }
+uint32_t fax_hd_total() { return s_faxh ? s_faxh_total : 0; }
+bool fax_hd_copier(uint32_t num, uint8_t *dst)
+{
+    uint32_t total = s_faxh_total;
+    if (!s_faxh || num >= total || total - num > (uint32_t)FAX_HH - 1) return false;   // -1 : la ligne en cours d'ecriture
+    const uint8_t *l = s_faxh + (size_t)(num % FAX_HH) * FAX_HL;
+    int d = (int)((long)s_fax_dec * FAX_HL / FAX_L);
+    for (int x = 0; x < FAX_HL; x++) dst[x] = l[(x + d) % FAX_HL];
+    return true;
+}
+// correctif 8 : reservee seulement quand on choisit le FAX (1,6 Mo de PSRAM) ; nullptr = pas de haute resolution
+static void fax_hd_preparer()
+{
+    if (s_faxh) return;
+    uint8_t *p = (uint8_t *)plat_malloc_ps((size_t)FAX_HL * (FAX_HH + 1));
+    if (!p) return;
+    memset(p, 255, (size_t)FAX_HL * (FAX_HH + 1));
+    s_faxh_total = 0;
+    s_faxh_l = p + (size_t)FAX_HL * FAX_HH;
+    s_faxh = p;
+}
+static inline uint8_t fax_gris(float m) { int v = (int)((m + 400) * 255 / 800); return v < 0 ? 0 : (v > 255 ? 255 : v); }
 
 const uint8_t *fax_ligne(int age)
 {
@@ -461,9 +493,10 @@ void fax_decaler(int px) { s_fax_dec = ((s_fax_dec + px) % FAX_L + FAX_L) % FAX_
 static void fax_traiter(const int16_t *s, int n, float fs)
 {
     const float w = 2 * (float)M_PI * 1900.0f / fs;
-    const float a = 0.35f;                         // passe-bas ~800 Hz (2 poles)
+    const float a = 0.45f;                         // passe-bas ~740 Hz (2 poles) ; correctif 8 : 0,35 -> 0,45 (plus de details)
     const double par_ligne = fs * 0.5;             // 120 lignes/min
     const double par_px = par_ligne / FAX_L;
+    const double par_hpx = par_ligne / FAX_HL;     // correctif 8
     for (int i = 0; i < n; i++) {
         float x = s[i] * (1.0f / 32768);
         float ci = x * cosf(fx.ph), cq = -x * sinf(fx.ph);
@@ -476,17 +509,29 @@ static void fax_traiter(const int16_t *s, int n, float fs)
         float df = atan2f(im, re) * fs / (2 * (float)M_PI);    // -400 noir .. +400 blanc
         fx.acc += df;
         fx.nacc++;
+        fx.hacc += df; fx.hn++;                    // correctif 8
         fx.pos += 1;
+        if (fx.hpx < FAX_HL && fx.pos >= (fx.hpx + 1) * par_hpx) {
+            if (s_faxh) s_faxh_l[fx.hpx] = fax_gris(fx.hacc / (fx.hn ? fx.hn : 1));
+            fx.hpx++;
+            fx.hacc = 0; fx.hn = 0;
+        }
         if (fx.pos >= (fx.px + 1) * par_px) {
             float m = fx.acc / (fx.nacc ? fx.nacc : 1);
-            int v = (int)((m + 400) * 255 / 800);
-            if (fx.px < FAX_L) fx.ligne[fx.px] = v < 0 ? 0 : (v > 255 ? 255 : v);
+            if (fx.px < FAX_L) fx.ligne[fx.px] = fax_gris(m);
             fx.acc = 0; fx.nacc = 0; fx.px++;
             if (fx.px >= FAX_L) {
                 int t = (s_fax_tete + 1) % FAX_H;
                 memcpy(s_fax + t * FAX_L, fx.ligne, FAX_L);
                 s_fax_tete = t;
                 if (s_fax_n < FAX_H) s_fax_n++;
+                if (s_faxh) {                      // correctif 8 : fin de ligne haute resolution (arrondi : on complete)
+                    uint8_t der = fx.hpx ? s_faxh_l[fx.hpx - 1] : 128;
+                    while (fx.hpx < FAX_HL) s_faxh_l[fx.hpx++] = der;
+                    memcpy(s_faxh + (size_t)(s_faxh_total % FAX_HH) * FAX_HL, s_faxh_l, FAX_HL);
+                    s_faxh_total = s_faxh_total + 1;
+                }
+                fx.hpx = 0; fx.hacc = 0; fx.hn = 0;
                 fx.px = 0;
                 fx.pos -= par_ligne;
             }
@@ -510,6 +555,7 @@ void choisir(int m)
 {
     if (m < 0 || m >= NB) return;
     if (m != s_mode) d_effacer = true;
+    if (m == FAX) fax_hd_preparer();               // correctif 8
     s_mode = m;
     d_caler = true;
 }
@@ -526,7 +572,7 @@ void actif(bool a)
 void effacer() { d_effacer = true; }
 void caler() { s_cal_auto = false; d_caler = true; }
 static volatile float d_ton = 0;
-void regler_tonalite(float hz) { d_ton = hz; }
+void regler_tonalite(float hz) { if (s_mode != FAX) d_ton = hz; }   // correctif 8 : en FAX le decodeur ecoute toujours a 1 900 Hz
 void inverser() { s_inv = !s_inv; d_caler = true; }
 
 static void appliquer_calage(float fs)
@@ -560,7 +606,9 @@ static void appliquer_calage(float fs)
     } else {
         s_ton = 1900;
         fx.px = 0; fx.pos = 0; fx.acc = 0; fx.nacc = 0;
+        fx.hpx = 0; fx.hacc = 0; fx.hn = 0;        // correctif 8
         s_fax_n = 0;
+        s_faxh_total = 0;
         memset(s_fax, 0, FAX_L * FAX_H);
     }
 }
@@ -622,18 +670,21 @@ bool sauver(char *nom, int n)
         plat_fichier_fermer();
         return ok;
     }
-    int lignes = s_fax_n;
+    // correctif 8 : image haute resolution si elle existe (1024 points par ligne), sinon celle de l'ecran
+    const int hd = fax_hd_lignes() > 1 ? fax_hd_lignes() - 1 : 0;   // -1 : la plus ancienne peut etre en cours de remplacement
+    const int larg = hd ? FAX_HL : FAX_L;
+    int lignes = hd ? hd : s_fax_n;
     if (lignes < 1) return false;
     snprintf(nom, n, "/kiwi/fax_%s.bmp", h);
     if (!plat_fichier_ouvrir(nom)) return false;
     uint8_t e[54 + 1024];
     memset(e, 0, sizeof e);
-    uint32_t taille_img = (uint32_t)FAX_L * lignes;
+    uint32_t taille_img = (uint32_t)larg * lignes;
     e[0] = 'B'; e[1] = 'M';
     le32(e + 2, sizeof e + taille_img);
     le32(e + 10, sizeof e);
     le32(e + 14, 40);
-    le32(e + 18, FAX_L);
+    le32(e + 18, (uint32_t)larg);
     le32(e + 22, (uint32_t)lignes);            // de bas en haut : on ecrit la plus ancienne en dernier
     le16(e + 26, 1);
     le16(e + 28, 8);
@@ -641,6 +692,18 @@ bool sauver(char *nom, int n)
     le32(e + 46, 256);
     for (int i = 0; i < 256; i++) { e[54 + 4 * i] = e[55 + 4 * i] = e[56 + 4 * i] = i; }
     bool ok = plat_fichier_ecrire(e, sizeof e);
+    if (hd) {                                      // correctif 8 : de bas en haut, donc la plus recente d'abord
+        uint8_t *t = (uint8_t *)malloc(FAX_HL);
+        uint32_t der = fax_hd_total();
+        for (int i = 0; i < lignes && ok && t; i++) {
+            if (!fax_hd_copier(der - 1 - i, t)) memset(t, 255, FAX_HL);
+            ok = plat_fichier_ecrire(t, FAX_HL);
+        }
+        if (!t) ok = false;
+        free(t);
+        plat_fichier_fermer();
+        return ok;
+    }
     uint8_t tmp[FAX_L];
     for (int age = 0; age < lignes && ok; age++) {
         const uint8_t *l = fax_ligne(age);

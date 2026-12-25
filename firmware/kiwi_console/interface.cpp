@@ -12,6 +12,10 @@
 //   est redessine en continu), coupures WiFi et reconnexions au KiwiSDR affichees.
 // CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : boutons de test "WiFi 30 s" et "Liaison" sur la ligne "Moniteur (test)"
 //   (visibles seulement moniteur allume) et commandes "testwifi" / "testliaison" de la page web.
+// CORRECTIF 8 (25/12/2026, v0.18.1-BETA) : squelch rapide (temoin SQ toujours affiche dans la barre du haut de
+//   l'ecran Radio, gris quand il est arrete ; le toucher passe arret > bas > moyen > haut) ; FAX : la ligne orange
+//   reste sur 1 900 Hz (le decodeur ecoute toujours la ; toucher la bande affiche un conseil), reperes N (noir,
+//   1 500 Hz) et B (blanc, 2 300 Hz). Temoin : "SQ" gris (arret), "SQ1" bas, "SQ2" moyen, "SQ3" haut.
 // CORRECTIF 7 (18/12/2026, v0.18.1-BETA) : ecran "Correctifs installes" (toucher la ligne "Version" des Reglages ;
 //   liste au doigt et au bouton rotatif, textes dans notes_version.h) ; reprise automatique : un recepteur qui
 //   vient d'echouer n'est plus repris pendant 10 min ; message si la memoire des reglages est pleine ;
@@ -169,6 +173,7 @@ enum {
     B_SD_RELIRE = 590,
     B_OPT_MONITEUR = 591,          // correctif 4
     B_TEST_WIFI = 592, B_TEST_LIAISON = 593,   // correctif 6b
+    B_SQ_RAPIDE = 594,             // correctif 8 : temoin SQ de la barre du haut (Radio) = squelch rapide
     B_NOTES_OUVRIR = 700, B_NOTE = 710,        // correctif 7 : ligne Version des Reglages ; + numero de correctif
     B_SAM_SEG = 576,               // + 0..3 (AM synchrone : arret, deux bandes, haute, basse)
     B_WR_STOP = 600, B_WR_FAV, B_WR_FM, B_WR_VOL, B_FM_WEB,
@@ -1715,15 +1720,20 @@ static void barre_haut()
         uint16_t c[5];
         int n = 0;
         bool kiwi = cfg::R.proto == cfg::KIWI;          // OpenWebRX : ces traitements n'existent pas
-        if (opt.squelch) { t[n] = "SQ"; c[n++] = sq_muet ? AMBRE : VERT; }     // ambre : le squelch coupe le son
+        // correctif 8 : le temoin SQ est toujours la (gris = squelch arrete) ; le toucher change de niveau
+        static const char *const SQN[4] = { "SQ", "SQ1", "SQ2", "SQ3" };
+        t[n] = SQN[opt.squelch & 3]; c[n++] = !opt.squelch ? TXT2 : (sq_muet ? AMBRE : VERT);   // ambre : le squelch coupe le son
         if (kiwi && opt.sam && cfg::R.mode == cfg::AM) { static const char *SY[4] = { "", "SYNC", "SYNC+", "SYNC-" }; t[n] = SY[opt.sam & 3]; c[n++] = CYAN; }
         if ((kiwi && (cfg::R.nr || cfg::R.notch)) || (cfg::R.proto == cfg::OWRX && cfg::R.nr && cfg::R.mode != cfg::WFM)) { t[n] = "NR"; c[n++] = VERT; }
         if (kiwi && cfg::R.nb) { t[n] = "NB"; c[n++] = VERT; }
         if (kiwi && cfg::R.agc) { t[n] = "AGC"; c[n++] = CYAN; }
         for (int i = n - 1; i >= 0; i--) {
             int l = largeur_texte(t[i], POLICE_11) + 8;
-            rect_arrondi(x - l, 5, l, 13, 3, melange(PAN, c[i], 60));
+            bool sq = i == 0;                            // correctif 8 : le temoin du squelch est toujours le premier
+            bool ap = sq && tc_appui && tc_z.id == B_SQ_RAPIDE;
+            rect_arrondi(x - l, 5, l, 13, 3, melange(PAN, c[i], ap ? 120 : 60));
             texte(x - l / 2, 5, t[i], POLICE_11, c[i], 255, CENTRE);
+            if (sq) zone(x - l - 2, 0, l + 4, 22, B_SQ_RAPIDE);
             x -= l + 4;
         }
     }
@@ -5085,6 +5095,12 @@ static void ecran_decodeurs()
     float bw = hpp * dec::SP_N;                       // Hz couverts
     float ton = dec::tonalite_hz();
     float xt = ton * 320 / bw;
+    if (dec::choisi() == dec::FAX) {               // correctif 8 : reperes du noir (1 500 Hz) et du blanc (2 300 Hz)
+        int xn = (int)(1500 * 320 / bw), xb = (int)(2300 * 320 / bw);
+        for (int y = YS; y < YS + HS; y += 4) { rect(xn, y, 1, 2, TXT, 200); rect(xb, y, 1, 2, TXT, 200); }
+        texte(xn - 2, YS + 1, "N", POLICE_11, TXT, 230, DROITE);
+        texte(xb + 3, YS + 1, "B", POLICE_11, TXT, 230);
+    }
     rect((int)xt, YS, 2, HS, AMBRE, 220);
     zone(0, YS, 320, HS, B_DEC_SPECTRE, Z_GLISSE);
     rect(0, YS + HS, 320, 1, LIGNE);
@@ -5971,7 +5987,9 @@ static void action(const Zone &z, int x, int y)
     case B_DEC_SAUVER: mot::sauver_decodage(); return;
     case B_DEC_INFO1: if (dec::choisi() == dec::RTTY) dec::vitesse_suivante(); else if (dec::choisi() == dec::FT8) ft8_bande_suivante(); return;
     case B_DEC_INFO2: if (dec::choisi() == dec::RTTY) dec::shift_suivant(); return;
-    case B_DEC_SPECTRE: dec::regler_tonalite(x * dec::hz_par_point() * dec::SP_N / 320.0f); return;
+    case B_DEC_SPECTRE:
+        if (dec::choisi() == dec::FAX) { message("FAX : règle plutôt la fréquence"); return; }   // correctif 8 : la ligne reste a 1 900 Hz
+        dec::regler_tonalite(x * dec::hz_par_point() * dec::SP_N / 320.0f); return;
     }
     if (id >= B_ETIQ && id < B_ETIQ + kw::MAX_MARQUEURS) {
         int i = id - B_ETIQ;
@@ -6179,6 +6197,12 @@ static void action(const Zone &z, int x, int y)
     if (id == B_NOTES_OUVRIR) { notes_dec = 0; notes_v = 0; ouvrir(E_NOTES); return; }   // correctif 7
     if (id >= B_NOTE && id < B_NOTE + NB_NOTES_VERSION) return;           // correctif 7 : une carte de la liste
     if (id == B_TEST_LIAISON) { test_liaison(); return; }
+    if (id == B_SQ_RAPIDE) {                                                 // correctif 8 : squelch rapide
+        static const char *const S[4] = { "Squelch : arrêt", "Squelch : bas", "Squelch : moyen", "Squelch : haut" };
+        regler_option("sq", (opt.squelch + 1) & 3);
+        message(S[opt.squelch & 3]);
+        return;
+    }
     if (id == B_CW_BANDEAU) { ouvrir(E_DECODEURS); return; }
     if (id == B_SMETRE) { if (ecran == E_RADIO) sig_affiche = !sig_affiche; return; }
     if (id == B_OPT_SAM) { regler_option("sam", opt.sam ? 0 : 1); return; }

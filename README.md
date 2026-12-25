@@ -1,10 +1,10 @@
 # Client KiwiSDR autonome sur ESP32-S3 (carte ES3C28P)
 
-## Mise à jour du 18/12/2026 : v0.18.1-BETA, correctif 7 (version stable recommandée)
+## Mise à jour du 25/12/2026 : v0.18.1-BETA, correctif 8 (version stable recommandée)
 
-La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c7**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés.
+La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c8**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés.
 
-Merci aux utilisateurs qui ont signalé les problèmes sur YouTube. Cette mise à jour corrige :
+Merci aux utilisateurs qui ont signalé les problèmes et proposé des idées sur YouTube. Cette mise à jour apporte :
 
 | Problème constaté | Corrigé |
 |---|---|
@@ -18,15 +18,24 @@ Merci aux utilisateurs qui ont signalé les problèmes sur YouTube. Cette mise �
 | La reprise automatique revenait sans fin sur un récepteur hors ligne | ✅ |
 | Un récepteur injoignable bloquait la page web 10 s à chaque essai | ✅ |
 | Mémoire des réglages pleine : le récepteur choisi n'était plus retenu | ✅ favoris plus petits, et message si ça arrive |
+| **Nouveau (correctif 8)** : squelch réglable d'un doigt depuis l'écran d'écoute (relais VHF) | ✅ toucher le témoin « SQ » en haut de l'écran |
+| **Nouveau (correctif 8)** : FAX météo en haute qualité, à télécharger ou à imprimer | ✅ page web, onglet Décodeurs |
+| FAX : la ligne orange se déplaçait au doigt alors que le décodeur ne la suivait pas | ✅ elle reste à 1 900 Hz, repères N et B |
 
 **Installer** : téléchargez le dépôt (bouton vert **Code** › **Download ZIP**), ouvrez `firmware/kiwi_console/kiwi_console.ino` dans Arduino IDE avec les réglages habituels (voir plus bas), puis **Téléverser**. Vos réglages et votre WiFi sont conservés. Dans le menu Outils, laissez « Erase All Flash Before Sketch Upload » sur **Disabled**.
 Sans compiler : le fichier `binaires/kiwi_console.ino.merged.bin` se flashe à l'adresse 0x0. Attention, il remet la carte à neuf : le WiFi et les réglages sont effacés, et il faudra ressaisir le WiFi par le point d'accès **KiwiSDR-ES3C28P** (mot de passe kiwisdr123, adresse 192.168.4.1).
-Déjà une copie du projet ? Le dossier `correctifs/` contient seulement les fichiers modifiés (`correctif_7_v0.18.1.zip`), à copier par-dessus (voir `correctifs/LISEZMOI.md`).
+Déjà une copie du projet ? Le dossier `correctifs/` contient seulement les fichiers modifiés (`correctif_8_v0.18.1.zip`), à copier par-dessus (voir `correctifs/LISEZMOI.md`). La procédure pas à pas est dans `correctifs/INSTALLER_CORRECTIF_8.md`.
 
 **Nouveau, pour aider au diagnostic** : Menu › Réglages › « Moniteur (test) » (éteint à chaque démarrage) affiche en direct sur le waterfall l'état de la carte (processeur, mémoire, WiFi, son reçu). Si quelque chose ne va pas, une photo de l'écran avec ce moniteur, ou une copie du moniteur série d'Arduino IDE, permet de trouver la cause.
 
 Le détail technique de chaque correctif suit.
 
+> **v0.18.1-BETA, correctif 8 (25/12/2026)** : contient les correctifs 1 à 7. Version affichée : **v0.18.1-BETA-c8**.
+> - **Squelch rapide** : le témoin **SQ** est toujours affiché en haut de l'écran Radio (gris quand le squelch est arrêté, puis SQ1, SQ2, SQ3). Le toucher passe à arrêt › bas › moyen › haut. Il reste réglable aussi dans Menu › Réglages › Squelch. Le squelch se sert du waterfall : gardez-le affiché.
+> - **FAX, réglage** : la ligne orange reste à 1 900 Hz, le centre du signal FAX, car c'est là que le décodeur écoute. On règle la **fréquence de la radio** (USB, 1,9 kHz sous la fréquence annoncée) pour centrer le signal ; les repères **N** (noir, 1 500 Hz) et **B** (blanc, 2 300 Hz) aident à le placer.
+> - **FAX, haute qualité** : en plus de l'image de l'écran (320 points par ligne), la carte garde l'image en **1 024 points par ligne** (jusqu'à 1 600 lignes, plus de 13 minutes, dans la mémoire PSRAM, réservée seulement quand on choisit le FAX). **Sauver SD** l'enregistre ainsi (BMP). Dans la **page web**, onglet Décodeurs : **Image en haute qualité**, puis **Télécharger (PNG)** ou **Imprimer**. L'image est lue par petits paquets pour ne pas couper le son.
+> - Fichiers modifiés : `interface.cpp`, `decodeurs.cpp`, `decodeurs.h`, `portail.cpp`, `page_web.h`, `notes_version.h`, `reglages.h`.
+>
 > **v0.18.1-BETA, correctif 7 (18/12/2026)** : contient les correctifs 1 à 6b. Version affichée : **v0.18.1-BETA-c7**.
 > - **Écran « Correctifs installés »** : Menu › Réglages, toucher la ligne **Version** ; liste au doigt ou au bouton rotatif. Aussi dans la page web (onglet Réglages, « Correctifs installés »). Les textes sont dans `notes_version.h`.
 > - **Reprise automatique** : un récepteur qui vient d'échouer (injoignable, plein, refus) n'est plus repris pendant 10 minutes, ni par le bouton « le plus proche ».
