@@ -2,7 +2,7 @@
 
 ## Mise à jour du 25/12/2026 : v0.18.1-BETA, correctif 8 (version stable recommandée)
 
-La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c8**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés.
+La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c8**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés. L'historique complet des correctifs est dans **[NOTES_DE_VERSION.md](NOTES_DE_VERSION.md)**.
 
 Merci aux utilisateurs qui ont signalé les problèmes et proposé des idées sur YouTube. Cette mise à jour apporte :
 
