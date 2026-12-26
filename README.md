@@ -1,5 +1,12 @@
 # Client KiwiSDR autonome sur ESP32-S3 (carte ES3C28P)
 
+> ### 🆕 Dernière version : v0.18.1-BETA-c8 (correctif 8, 25-26/12/2026)
+> - **Squelch rapide** : touchez le témoin **SQ** en haut de l'écran d'écoute pour passer à arrêt › bas › moyen › haut (pratique pour les relais VHF).
+> - **FAX météo en haute qualité** : à enregistrer sur la carte SD, ou à **télécharger (PNG)** et **imprimer** depuis la page web de la carte (onglet Décodeurs). La ligne orange du FAX reste fixe : on règle la fréquence de la radio.
+> - **Luminosité** : le curseur Réglages › Luminosité (et le mode nuit) fonctionne dans tous les cas.
+>
+> **[Installer ce correctif](correctifs/INSTALLER_CORRECTIF_8.md)** · **[Historique de tous les correctifs](NOTES_DE_VERSION.md)**
+
 ## Mise à jour du 25/12/2026 : v0.18.1-BETA, correctif 8 (version stable recommandée)
 
 La version affichée par la carte (Menu › Réglages, page web, moniteur série) est **v0.18.1-BETA-c8**. Si vous voyez seulement « v0.18.1-BETA », votre carte n'a pas encore ces correctifs. Touchez la ligne **Version** des Réglages pour voir la liste des correctifs installés. L'historique complet des correctifs est dans **[NOTES_DE_VERSION.md](NOTES_DE_VERSION.md)**.
@@ -8,6 +15,10 @@ Merci aux utilisateurs qui ont signalé les problèmes et proposé des idées su
 
 | Problème constaté | Corrigé |
 |---|---|
+| **Nouveau (correctif 8)** : squelch réglable d'un doigt depuis l'écran d'écoute (relais VHF) | ✅ toucher le témoin « SQ » en haut de l'écran |
+| **Nouveau (correctif 8)** : FAX météo en haute qualité, à télécharger ou à imprimer | ✅ page web, onglet Décodeurs |
+| FAX : la ligne orange se déplaçait au doigt alors que le décodeur ne la suivait pas | ✅ elle reste à 1 900 Hz, repères N et B |
+| Curseur Luminosité sans effet chez certains (fichier User_Setup.h avec TFT_BL) | ✅ marche dans tous les cas |
 | La carte redémarre en lançant le FT8 (« Stack canary ») | ✅ |
 | Onglet FT8 qui ne répond pas sur l'écran de la carte | ✅ |
 | « Pas de SD » : bouton **Relire** ajouté (carte SD en FAT32) | ✅ |
@@ -18,10 +29,6 @@ Merci aux utilisateurs qui ont signalé les problèmes et proposé des idées su
 | La reprise automatique revenait sans fin sur un récepteur hors ligne | ✅ |
 | Un récepteur injoignable bloquait la page web 10 s à chaque essai | ✅ |
 | Mémoire des réglages pleine : le récepteur choisi n'était plus retenu | ✅ favoris plus petits, et message si ça arrive |
-| **Nouveau (correctif 8)** : squelch réglable d'un doigt depuis l'écran d'écoute (relais VHF) | ✅ toucher le témoin « SQ » en haut de l'écran |
-| **Nouveau (correctif 8)** : FAX météo en haute qualité, à télécharger ou à imprimer | ✅ page web, onglet Décodeurs |
-| FAX : la ligne orange se déplaçait au doigt alors que le décodeur ne la suivait pas | ✅ elle reste à 1 900 Hz, repères N et B |
-| Curseur Luminosité sans effet chez certains (fichier User_Setup.h avec TFT_BL) | ✅ marche dans tous les cas |
 
 **Installer** : téléchargez le dépôt (bouton vert **Code** › **Download ZIP**), ouvrez `firmware/kiwi_console/kiwi_console.ino` dans Arduino IDE avec les réglages habituels (voir plus bas), puis **Téléverser**. Vos réglages et votre WiFi sont conservés. Dans le menu Outils, laissez « Erase All Flash Before Sketch Upload » sur **Disabled**.
 Sans compiler : le fichier `binaires/kiwi_console.ino.merged.bin` se flashe à l'adresse 0x0. Attention, il remet la carte à neuf : le WiFi et les réglages sont effacés, et il faudra ressaisir le WiFi par le point d'accès **KiwiSDR-ES3C28P** (mot de passe kiwisdr123, adresse 192.168.4.1).
