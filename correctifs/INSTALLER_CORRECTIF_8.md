@@ -75,6 +75,7 @@ Ce zip contient **tous** les correctifs, de 1 à 8 : inutile d'installer les pr�
 
 ## Ce qui est nouveau dans le correctif 8
 
+- **Luminosité** : le curseur Réglages › Luminosité fonctionne maintenant même si votre `User_Setup.h` contient `#define TFT_BL 45`.
 - **Squelch rapide** : le témoin **SQ** est toujours en haut de l'écran Radio (gris = arrêté). Touchez-le pour passer à arrêt › bas (SQ1) › moyen (SQ2) › haut (SQ3). Idéal pour les relais VHF.
 - **FAX météo** :
   - Réglez la radio en **USB, 1,9 kHz sous la fréquence annoncée** (ex. DWD 7 880 kHz → 7 878,1 kHz). La ligne orange reste fixe : c'est la fréquence de la radio qu'on règle pour centrer le signal entre les repères **N** (noir) et **B** (blanc).

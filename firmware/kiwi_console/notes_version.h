@@ -19,7 +19,8 @@ inline const NoteVersion NOTES_VERSION[] = {
       "à arrêt, bas, moyen ou haut. FAX : la ligne orange reste à 1 900 Hz (c'est la fréquence de la radio qu'il "
       "faut régler) et deux repères N et B marquent le noir et le blanc. L'image est aussi gardée en haute qualité "
       "(1 024 points par ligne) : \"Sauver SD\" l'enregistre ainsi, et la page web (onglet Décodeurs) permet de la "
-      "télécharger en PNG ou de l'imprimer." },
+      "télécharger en PNG ou de l'imprimer. Le curseur Luminosité fonctionne aussi quand le fichier User_Setup.h "
+      "de TFT_eSPI contient la ligne TFT_BL (complément du 26/12)." },
     { "7", "18/12/2026", "Version visible, liste des correctifs",
       "La version affichée indique le correctif installé (v0.18.1-BETA-c7). Cet écran liste les correctifs. "
       "La reprise automatique ne choisit plus un récepteur qui vient d'échouer. Un récepteur injoignable ne bloque "

@@ -35,6 +35,8 @@
 // CORRECTIF 6b (17/12/2026, v0.18.1-BETA) : boutons de test (moniteur allume) : "WiFi 30 s" coupe le WiFi 30 s
 //   puis laisse la reconnexion automatique travailler ; "Liaison" ignore le recepteur 12 s (liaison morte) pour
 //   voir la reconnexion au recepteur. Les boutons levent un drapeau, la tache reseau fait le reste.
+// CORRECTIF 8 (26/12/2026, v0.18.1-BETA) : curseur Luminosite sans effet si User_Setup.h de TFT_eSPI definit TFT_BL
+//   (tft.init() detachait la PWM de la broche 45) : la commande de l'eclairage est reprise apres l'ecran.
 // CORRECTIF 7 (18/12/2026, v0.18.1-BETA) :
 //   - memoire des reglages (NVS, 20 Ko) pleine : un enregistrement rate est signale (moniteur serie + message a
 //     l'ecran) au lieu d'etre perdu en silence ; etat de la memoire au demarrage ; la pile WiFi n'y recopie plus
@@ -98,6 +100,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "nvs.h"                                 // correctif 7 : etat de la memoire des reglages
+#include "esp32-hal-periman.h"                   // correctif 8 : perimanGetPinBus (eclairage)
 #include "mbedtls/platform.h"
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
@@ -2147,6 +2150,14 @@ void setup()
     tft.setRotation(1);
     tft.setSwapBytes(true);
     tft.fillScreen(TFT_BLACK);
+    // correctif 8 : si User_Setup.h de TFT_eSPI definit TFT_BL, tft.init() reprend la broche 45 en simple sortie
+    // allumee (pinMode + digitalWrite) : la PWM est detachee et le curseur Luminosite ne faisait plus rien.
+    // On reprend la commande de l'eclairage apres l'ecran, seulement si elle a ete perdue.
+    if (perimanGetPinBus(LCD_BL_PIN, ESP32_BUS_TYPE_LEDC) == NULL) {
+        bool ok = ledcAttachChannel(LCD_BL_PIN, 2000, 8, 0);
+        plat_luminosite(cfg::R.luminosite);
+        LOG.printf("[KIWI] Eclairage : broche %d reprise apres l'ecran (TFT_BL dans User_Setup.h) %s\n", LCD_BL_PIN, ok ? "ok" : "ECHEC");
+    }
 
     if (!init_tampons()) {
         tft.drawString("Memoire insuffisante", 10, 10, 2);

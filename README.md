@@ -21,6 +21,7 @@ Merci aux utilisateurs qui ont signalé les problèmes et proposé des idées su
 | **Nouveau (correctif 8)** : squelch réglable d'un doigt depuis l'écran d'écoute (relais VHF) | ✅ toucher le témoin « SQ » en haut de l'écran |
 | **Nouveau (correctif 8)** : FAX météo en haute qualité, à télécharger ou à imprimer | ✅ page web, onglet Décodeurs |
 | FAX : la ligne orange se déplaçait au doigt alors que le décodeur ne la suivait pas | ✅ elle reste à 1 900 Hz, repères N et B |
+| Curseur Luminosité sans effet chez certains (fichier User_Setup.h avec TFT_BL) | ✅ marche dans tous les cas |
 
 **Installer** : téléchargez le dépôt (bouton vert **Code** › **Download ZIP**), ouvrez `firmware/kiwi_console/kiwi_console.ino` dans Arduino IDE avec les réglages habituels (voir plus bas), puis **Téléverser**. Vos réglages et votre WiFi sont conservés. Dans le menu Outils, laissez « Erase All Flash Before Sketch Upload » sur **Disabled**.
 Sans compiler : le fichier `binaires/kiwi_console.ino.merged.bin` se flashe à l'adresse 0x0. Attention, il remet la carte à neuf : le WiFi et les réglages sont effacés, et il faudra ressaisir le WiFi par le point d'accès **KiwiSDR-ES3C28P** (mot de passe kiwisdr123, adresse 192.168.4.1).
@@ -34,7 +35,8 @@ Le détail technique de chaque correctif suit.
 > - **Squelch rapide** : le témoin **SQ** est toujours affiché en haut de l'écran Radio (gris quand le squelch est arrêté, puis SQ1, SQ2, SQ3). Le toucher passe à arrêt › bas › moyen › haut. Il reste réglable aussi dans Menu › Réglages › Squelch. Le squelch se sert du waterfall : gardez-le affiché.
 > - **FAX, réglage** : la ligne orange reste à 1 900 Hz, le centre du signal FAX, car c'est là que le décodeur écoute. On règle la **fréquence de la radio** (USB, 1,9 kHz sous la fréquence annoncée) pour centrer le signal ; les repères **N** (noir, 1 500 Hz) et **B** (blanc, 2 300 Hz) aident à le placer.
 > - **FAX, haute qualité** : en plus de l'image de l'écran (320 points par ligne), la carte garde l'image en **1 024 points par ligne** (jusqu'à 1 600 lignes, plus de 13 minutes, dans la mémoire PSRAM, réservée seulement quand on choisit le FAX). **Sauver SD** l'enregistre ainsi (BMP). Dans la **page web**, onglet Décodeurs : **Image en haute qualité**, puis **Télécharger (PNG)** ou **Imprimer**. L'image est lue par petits paquets pour ne pas couper le son.
-> - Fichiers modifiés : `interface.cpp`, `decodeurs.cpp`, `decodeurs.h`, `portail.cpp`, `page_web.h`, `notes_version.h`, `reglages.h`.
+> - **Luminosité** (complément du 26/12, signalé par PY6/F5SSB) : le curseur Réglages › Luminosité restait sans effet quand le fichier `User_Setup.h` de TFT_eSPI contient `#define TFT_BL 45` (cas des fichiers d'exemple de LCDWIKI) : l'écran reprenait la broche de l'éclairage et l'allumait à fond. La carte reprend maintenant la commande de l'éclairage après le démarrage de l'écran ; le curseur et le mode nuit marchent dans tous les cas.
+> - Fichiers modifiés : `kiwi_console.ino`, `interface.cpp`, `decodeurs.cpp`, `decodeurs.h`, `portail.cpp`, `page_web.h`, `notes_version.h`, `reglages.h`.
 >
 > **v0.18.1-BETA, correctif 7 (18/12/2026)** : contient les correctifs 1 à 6b. Version affichée : **v0.18.1-BETA-c7**.
 > - **Écran « Correctifs installés »** : Menu › Réglages, toucher la ligne **Version** ; liste au doigt ou au bouton rotatif. Aussi dans la page web (onglet Réglages, « Correctifs installés »). Les textes sont dans `notes_version.h`.
